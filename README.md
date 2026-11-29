@@ -10,6 +10,7 @@
   - `CNN/3-2-2(SrCNN_Training).py`：`SimpleSRCNN` 多图裁剪增强训练与评估
   - `CNN/3-2-3(SrCNN_Testing).py`：加载 `model/` 权重直接推理修复 `input/` 图像
   - `CNN/3-2-4(DnCNN_Training).py`：17 层残差降噪网络 `DnCNN`（$\sigma = 25$）训练与评估
+  - `CNN/3-2-5(DnCNN_Testing).py`：加载 `model/` 中的 `DnCNN` 权重直接对 `input/` 图像去噪
   - `GAN/`：后续 GAN 路线实战目录
 - `input/`：待处理输入图像
 - `model/`：保存并用于推理的模型权重（`.pth`）

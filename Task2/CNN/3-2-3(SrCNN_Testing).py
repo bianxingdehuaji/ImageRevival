@@ -49,11 +49,13 @@ def main():
     model_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # 2. 自动扫描 model/ 文件夹下的第一个 .pth / .pt 模型权重文件
-    model_files = sorted(
+    # 2. 自动扫描 model/ 文件夹下的 SRCNN 权重文件（优先匹配含 srcnn 的文件名）
+    all_models = sorted(
         p for p in model_dir.iterdir()
         if p.is_file() and p.suffix.lower() in {".pth", ".pt"}
     )
+    srcnn_models = [p for p in all_models if "srcnn" in p.stem.lower()]
+    model_files = srcnn_models or all_models
     if not model_files:
         raise FileNotFoundError(
             f"在 {model_dir} 中未找到任何模型文件（请放入 .pth 或 .pt 权重文件）。"
