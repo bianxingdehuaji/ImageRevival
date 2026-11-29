@@ -1,0 +1,287 @@
+# 3.2 PyTorch 最小训练闭环（真实图像实战版）
+# 完整覆盖 3.2 节三项核心能力要求：
+# 1. 掌握四维张量 [Batch, Channel, Height, Width] 的维度变换 (permute, unsqueeze, cat)
+# 2. 编写自定义 Dataset (动态裁剪 64x64 训练图块、随机旋转与翻转数据增强) 与 DataLoader
+# 3. 基于 input/input.png 跑通 SimpleSRCNN 的完整训练与评估闭环，并保存模型与可视化结果至 output/Task2/
+
+from pathlib import Path
+import random
+import cv2
+import matplotlib.pyplot as plt
+import numpy as np
+from skimage.metrics import peak_signal_noise_ratio as psnr
+from skimage.metrics import structural_similarity as ssim
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader, Dataset
+from tqdm import tqdm
+
+#第一个函数 set_seed 给定的随机值，帮助程序从不同的角度学习图像
+    #这里的随机值从42开始，确保每次运行程序时，随机数生成器都会产生相同的随机数序列，从而保证实验的可重复性。
+def set_seed(seed: int = 42) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+#第二个函数hwc_to_chw_tensor 。把OpenCV读取的NumPy数组转化为Pytorch的tensor
+def hwc_to_chw_tensor(img_rgb_float: np.ndarray) -> torch.Tensor:
+    """将 [H, W, C] NumPy 数组通过 permute 转换为 [C, H, W] PyTorch 张量。"""
+    return torch.from_numpy(img_rgb_float).permute(2, 0, 1).contiguous()
+
+#第三个函数是chw_tensor_to_hwc_uint8 。是第二个函数的逆过程。把Pytorch的tensor转化为OpenCV读取的NumPy数组
+def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
+    """将 [C, H, W] 张量通过 permute 转回 [H, W, C] uint8 RGB 图像。"""
+    img = tensor_chw.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+    return (img * 255.0).round().astype(np.uint8)
+
+
+class SRPatchDataset(Dataset):
+    """自定义超分辨率图块数据集：从多张图像中随机抽图 + 动态随机裁剪 + 随机旋转/翻转增强。"""
+
+    def __init__(
+        self,
+        image_pairs: list[tuple[np.ndarray, np.ndarray]],
+        patch_size: int = 64,
+        samples_per_epoch: int = 512,
+    ):
+        super().__init__()
+        if not image_pairs:
+            raise ValueError("image_pairs 不能为空，至少需要一张训练图像。")
+        self.image_pairs = image_pairs
+        self.patch_size = patch_size
+        self.samples_per_epoch = samples_per_epoch
+
+        for idx, (_, hr_rgb) in enumerate(image_pairs):
+            height, width, _ = hr_rgb.shape
+            if height < patch_size or width < patch_size:
+                raise ValueError(
+                    f"第 {idx + 1} 张图像尺寸 ({height}x{width}) 小于裁剪块大小 ({patch_size}x{patch_size})。"
+                )
+
+    def __len__(self) -> int:
+        return self.samples_per_epoch
+
+    def __getitem__(self, idx: int):
+        # 1. 从全部训练图像中随机抽取一张，并动态随机裁剪 patch_size x patch_size 图块
+        lr_rgb, hr_rgb = random.choice(self.image_pairs)
+        height, width, _ = hr_rgb.shape
+        top = random.randint(0, height - self.patch_size)
+        left = random.randint(0, width - self.patch_size)
+        lr_patch = lr_rgb[top : top + self.patch_size, left : left + self.patch_size]
+        hr_patch = hr_rgb[top : top + self.patch_size, left : left + self.patch_size]
+
+        # 2. 随机水平翻转 / 垂直翻转 / 90 度旋转数据增强
+        if random.random() < 0.5:
+            lr_patch = np.fliplr(lr_patch)
+            hr_patch = np.fliplr(hr_patch)
+        if random.random() < 0.5:
+            lr_patch = np.flipud(lr_patch)
+            hr_patch = np.flipud(hr_patch)
+        k_rot = random.randint(0, 3)
+        if k_rot > 0:
+            lr_patch = np.rot90(lr_patch, k=k_rot)
+            hr_patch = np.rot90(hr_patch, k=k_rot)
+
+        # copy() 确保负步长切片连续，再通过 permute 转为 [C, H, W]
+        lr_tensor = hwc_to_chw_tensor(lr_patch.copy())
+        hr_tensor = hwc_to_chw_tensor(hr_patch.copy())
+        return lr_tensor, hr_tensor
+
+
+class SimpleSRCNN(nn.Module):
+    """3.2 节极简 3 层卷积超分网络 (保持特征图高宽不变: Padding=1, Stride=1)。"""
+
+    def __init__(self):
+        super().__init__()
+        self.conv1 = nn.Conv2d(3, 64, kernel_size=3, padding=1)   # 特征提取层
+        self.relu = nn.ReLU()                                    # 非线性激活层
+        self.conv2 = nn.Conv2d(64, 32, kernel_size=3, padding=1)  # 非线性映射层
+        self.conv3 = nn.Conv2d(32, 3, kernel_size=3, padding=1)   # 高清重建输出层
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.relu(self.conv1(x))
+        x = self.relu(self.conv2(x))
+        return self.conv3(x)
+
+
+def main():
+    set_seed(42)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"使用计算设备: {device}")
+
+    # 0. 定位项目根目录下的 input 与 output/Task2/<当前脚本名> 文件夹
+    script_path = Path(__file__).resolve()
+    project_root = script_path.parent.parent.parent
+    input_dir = project_root / "input"
+    output_dir = project_root / "output" / "Task2" / script_path.stem
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    supported_exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+    image_files = (
+        sorted(
+            p
+            for p in input_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in supported_exts
+        )
+        if input_dir.exists()
+        else []
+    )
+    if not image_files:
+        raise FileNotFoundError(
+            f"在 {input_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+        )
+
+    # 读取 input/ 下的全部支持图像，并为每张图像构造 2 倍 Bicubic 退化输入
+    records = []
+    for img_path in image_files:
+        hr_bgr = cv2.imread(str(img_path))
+        if hr_bgr is None:
+            print(f"跳过无法解码的图像文件: {img_path.name}")
+            continue
+        hr_rgb_uint8 = cv2.cvtColor(hr_bgr, cv2.COLOR_BGR2RGB)
+        h, w, _ = hr_rgb_uint8.shape
+
+        lr_down = cv2.resize(hr_rgb_uint8, (w // 2, h // 2), interpolation=cv2.INTER_CUBIC)
+        lr_bicubic_uint8 = cv2.resize(lr_down, (w, h), interpolation=cv2.INTER_CUBIC)
+
+        hr_float = hr_rgb_uint8.astype(np.float32) / 255.0
+        lr_float = lr_bicubic_uint8.astype(np.float32) / 255.0
+        records.append((img_path, lr_bicubic_uint8, hr_rgb_uint8, lr_float, hr_float))
+
+    if not records:
+        raise ValueError(f"在 {input_dir} 中没有可成功解码的图像。")
+
+    print(f"共读取 {len(records)} 张输入图像: {', '.join(r[0].name for r in records)}")
+
+    # =====================================================================
+    # Step 1: 数据张量准备与维度变换演示 (permute, unsqueeze, cat)
+    # =====================================================================
+    _, _, _, sample_lr_float, sample_hr_float = records[0]
+    lr_chw = hwc_to_chw_tensor(sample_lr_float)  # [3, H, W]
+    hr_chw = hwc_to_chw_tensor(sample_hr_float)  # [3, H, W]
+    lr_bchw = lr_chw.unsqueeze(0)                # [1, 3, H, W]
+    hr_bchw = hr_chw.unsqueeze(0)                # [1, 3, H, W]
+    paired_batch = torch.cat([lr_bchw, hr_bchw], dim=0)  # [2, 3, H, W]
+    print(
+        f"张量维度变换验证 -> HWC: {sample_lr_float.shape} | "
+        f"permute->CHW: {tuple(lr_chw.shape)} | "
+        f"unsqueeze->BCHW: {tuple(lr_bchw.shape)} | "
+        f"cat->Batch: {tuple(paired_batch.shape)}"
+    )
+
+    image_pairs = [(r[3], r[4]) for r in records]
+    dataset = SRPatchDataset(
+        image_pairs,
+        patch_size=64,
+        samples_per_epoch=512 * len(image_pairs),
+    )
+    dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
+
+    # =====================================================================
+    # Step 2 & Step 3: 搭建模型骨架、损失函数与优化器
+    # =====================================================================
+    model = SimpleSRCNN().to(device)
+    criterion = nn.MSELoss()
+    optimizer = optim.Adam(model.parameters(), lr=1e-3)
+
+    # =====================================================================
+    # Step 4: 核心训练循环 (前向传播 -> 计算 Loss -> 清空梯度 -> 反向传播 -> 更新参数)
+    # =====================================================================
+    num_epochs = 80
+    loss_history = []
+    best_loss = float("inf")
+    ckpt_path = output_dir / "simple_srcnn_best.pth"
+
+    pbar = tqdm(range(num_epochs), desc="Training", unit="epoch")
+    for epoch in pbar:
+        model.train()
+        running_loss = 0.0
+        for lr_batch, hr_batch in dataloader:
+            lr_batch = lr_batch.to(device)
+            hr_batch = hr_batch.to(device)
+
+            preds = model(lr_batch)
+            loss = criterion(preds, hr_batch)
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+            running_loss += loss.item()
+
+        avg_loss = running_loss / len(dataloader)
+        loss_history.append(avg_loss)
+        if avg_loss < best_loss:
+            best_loss = avg_loss
+            torch.save(model.state_dict(), ckpt_path)
+
+        pbar.set_postfix(loss=f"{avg_loss:.6f}", best=f"{best_loss:.6f}")
+
+    # =====================================================================
+    # Step 5: 验证与评估 (torch.no_grad 逐张整图推理 + PSNR/SSIM + 可视化保存)
+    # =====================================================================
+    model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+    model.eval()
+
+    # 绘制训练 Loss 曲线
+    fig_loss, ax_loss = plt.subplots(figsize=(6, 4))
+    ax_loss.plot(range(1, num_epochs + 1), loss_history, marker="o", linewidth=1.8)
+    ax_loss.set_title("SimpleSRCNN Training Loss (MSE)")
+    ax_loss.set_xlabel("Epoch")
+    ax_loss.set_ylabel("MSE Loss")
+    ax_loss.grid(True, linestyle="--", alpha=0.5)
+    fig_loss.tight_layout()
+    fig_loss.savefig(output_dir / "training_loss_curve.png", dpi=150)
+    plt.close(fig_loss)
+
+    with torch.no_grad():
+        for img_path, lr_bicubic_uint8, hr_rgb_uint8, lr_float, _ in records:
+            input_tensor = hwc_to_chw_tensor(lr_float).unsqueeze(0).to(device)  # [1, 3, H, W]
+            sr_tensor = model(input_tensor)
+            sr_rgb_uint8 = chw_tensor_to_hwc_uint8(sr_tensor.squeeze(0))
+
+            bicubic_psnr = psnr(hr_rgb_uint8, lr_bicubic_uint8, data_range=255)
+            bicubic_ssim = ssim(hr_rgb_uint8, lr_bicubic_uint8, data_range=255, channel_axis=2)
+            srcnn_psnr = psnr(hr_rgb_uint8, sr_rgb_uint8, data_range=255)
+            srcnn_ssim = ssim(hr_rgb_uint8, sr_rgb_uint8, data_range=255, channel_axis=2)
+
+            print(
+                f"[{img_path.name}] 推理完成 {tuple(sr_tensor.shape)} | "
+                f"Bicubic: {bicubic_psnr:.2f} dB / {bicubic_ssim:.4f} -> "
+                f"SimpleSRCNN: {srcnn_psnr:.2f} dB / {srcnn_ssim:.4f}"
+            )
+
+            # 保存单张复原图像 (OpenCV 需转为 BGR)
+            cv2.imwrite(
+                str(output_dir / f"{img_path.stem}_bicubic.png"),
+                cv2.cvtColor(lr_bicubic_uint8, cv2.COLOR_RGB2BGR),
+            )
+            cv2.imwrite(
+                str(output_dir / f"{img_path.stem}_srcnn.png"),
+                cv2.cvtColor(sr_rgb_uint8, cv2.COLOR_RGB2BGR),
+            )
+
+            # 绘制并排对比图 (Original HR vs Bicubic 2x vs SimpleSRCNN)
+            fig_cmp, axes = plt.subplots(1, 3, figsize=(15, 5))
+            panels = [
+                ("Original (HR)", hr_rgb_uint8),
+                (f"Bicubic 2x\nPSNR: {bicubic_psnr:.2f} dB | SSIM: {bicubic_ssim:.4f}", lr_bicubic_uint8),
+                (f"SimpleSRCNN\nPSNR: {srcnn_psnr:.2f} dB | SSIM: {srcnn_ssim:.4f}", sr_rgb_uint8),
+            ]
+            for ax, (title, img) in zip(axes, panels):
+                ax.imshow(img)
+                ax.set_title(title)
+                ax.axis("off")
+
+            fig_cmp.tight_layout()
+            fig_cmp.savefig(output_dir / f"{img_path.stem}_comparison.png", dpi=150, bbox_inches="tight")
+            plt.close(fig_cmp)
+
+    print(f"权重与结果已保存至: {output_dir}")
+
+
+if __name__ == "__main__":
+    main()
