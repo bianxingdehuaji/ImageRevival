@@ -5,6 +5,7 @@
 # 3. 复合损失函数: 像素 MSE 内容损失 + 冻结 VGG19 感知损失 (Perceptual Loss) + 对抗损失 (Adversarial Loss)
 # 4. 两阶段训练: 先用 MSE 预热生成器 (SRResNet)，再引入判别器与 VGG 感知损失进行对抗微调 (SRGAN)
 
+from functools import lru_cache
 from pathlib import Path
 import random
 import sys
@@ -45,8 +46,17 @@ def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
     return (img * 255.0).round().astype(np.uint8)
 
 
+@lru_cache(maxsize=16)
+def load_rgb_uint8(img_path_str: str) -> np.ndarray:
+    """带上限 (每个 worker 最多缓存 16 张 uint8 图) 的读图函数，避免重复磁盘解码并锁死内存上限。"""
+    bgr = cv2.imread(img_path_str)
+    if bgr is None:
+        raise ValueError(f"无法解码训练图像: {img_path_str}")
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
 class SRGANPatchDataset(Dataset):
-    """4 倍超分图块数据集：按路径现读现裁（适配 DIV2K 等大数据集），生成 24x24 LR -> 96x96 HR。"""
+    """4 倍超分图块数据集：有界 LRU 缓存 + 先在 uint8 上裁剪再转 float32，生成 24x24 LR -> 96x96 HR。"""
 
     def __init__(
         self,
@@ -71,15 +81,13 @@ class SRGANPatchDataset(Dataset):
 
     def __getitem__(self, idx: int):
         img_path = random.choice(self.image_paths)
-        bgr = cv2.imread(str(img_path))
-        if bgr is None:
-            raise ValueError(f"无法解码训练图像: {img_path}")
-        hr_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        hr_rgb = load_rgb_uint8(str(img_path))
         h, w, _ = hr_rgb.shape
         if h < self.hr_patch_size or w < self.hr_patch_size:
-            raise ValueError(
-                f"训练图像 {img_path.name} 尺寸 ({h}x{w}) 小于裁剪块大小 ({self.hr_patch_size}x{self.hr_patch_size})。"
-            )
+            pad_h = max(0, self.hr_patch_size - h)
+            pad_w = max(0, self.hr_patch_size - w)
+            hr_rgb = cv2.copyMakeBorder(hr_rgb, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+            h, w, _ = hr_rgb.shape
         top = random.randint(0, h - self.hr_patch_size)
         left = random.randint(0, w - self.hr_patch_size)
         hr_patch = hr_rgb[top : top + self.hr_patch_size, left : left + self.hr_patch_size]
@@ -227,6 +235,8 @@ class VGGPerceptualLoss(nn.Module):
 def main():
     set_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True
     print(f"使用计算设备: {device}")
 
     # 0. 定位根目录下的 datasets/train、datasets/val 与 output/Task2/<当前脚本名>/
@@ -263,11 +273,19 @@ def main():
     # Step 1: 构建数据集与 DataLoader
     dataset = SRGANPatchDataset(
         train_files,
-        hr_patch_size=96,
+        hr_patch_size=128,
         scale=scale,
         samples_per_epoch=max(512, min(4096, 64 * len(train_files))),
     )
-    dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
+    dataloader = DataLoader(
+        dataset,
+        batch_size=32,
+        shuffle=True,
+        num_workers=2,
+        persistent_workers=True,
+        prefetch_factor=2,
+        pin_memory=torch.cuda.is_available(),
+    )
 
     # Step 2 & Step 3: 搭建生成器、判别器与复合损失函数
     netG = SRGenerator(num_res_blocks=8).to(device)
@@ -286,7 +304,8 @@ def main():
         netG.train()
         running_loss = 0.0
         for lr_batch, hr_batch in dataloader:
-            lr_batch, hr_batch = lr_batch.to(device), hr_batch.to(device)
+            lr_batch = lr_batch.to(device, non_blocking=True)
+            hr_batch = hr_batch.to(device, non_blocking=True)
             sr_batch = netG(lr_batch)
             loss = pixel_criterion(sr_batch, hr_batch)
 
@@ -310,7 +329,8 @@ def main():
         running_g, running_d = 0.0, 0.0
 
         for lr_batch, hr_batch in dataloader:
-            lr_batch, hr_batch = lr_batch.to(device), hr_batch.to(device)
+            lr_batch = lr_batch.to(device, non_blocking=True)
+            hr_batch = hr_batch.to(device, non_blocking=True)
             real_labels = torch.ones((hr_batch.size(0), 1), device=device)
             fake_labels = torch.zeros((hr_batch.size(0), 1), device=device)
 

@@ -4,6 +4,7 @@
 # 2. 编写自定义 Dataset (动态裁剪 64x64 训练图块、随机旋转与翻转数据增强) 与 DataLoader
 # 3. 基于 input/input.png 跑通 SimpleSRCNN 的完整训练与评估闭环，并保存模型与可视化结果至 output/Task2/
 
+from functools import lru_cache
 from pathlib import Path
 import random
 import sys
@@ -44,8 +45,17 @@ def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
     return (img * 255.0).round().astype(np.uint8)
 
 
+@lru_cache(maxsize=16)
+def load_rgb_uint8(img_path_str: str) -> np.ndarray:
+    """带上限 (每个 worker 最多缓存 16 张 uint8 图) 的读图函数，既避免重复磁盘解码，又严格锁死内存上限。"""
+    bgr = cv2.imread(img_path_str)
+    if bgr is None:
+        raise ValueError(f"无法解码训练图像: {img_path_str}")
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
 class SRPatchDataset(Dataset):
-    """自定义超分辨率图块数据集：按路径现读现裁（适配 DIV2K 等大数据集）+ 动态随机裁剪 + 翻转/旋转增强。"""
+    """自定义超分辨率图块数据集：有界 LRU 缓存 + 先在 uint8 上裁剪再转 float32，省内存且喂得更快。"""
 
     def __init__(
         self,
@@ -64,17 +74,15 @@ class SRPatchDataset(Dataset):
         return self.samples_per_epoch
 
     def __getitem__(self, idx: int):
-        # 1. 从 datasets/train/ 中随机抽取一张图，现场解码并动态裁剪 patch_size x patch_size 图块
+        # 1. 从 datasets/train/ 中随机抽取一张图（命中缓存免解码），在 uint8 上直接裁出 64x64
         img_path = random.choice(self.image_paths)
-        hr_bgr = cv2.imread(str(img_path))
-        if hr_bgr is None:
-            raise ValueError(f"无法解码训练图像: {img_path}")
-        hr_rgb = cv2.cvtColor(hr_bgr, cv2.COLOR_BGR2RGB)
+        hr_rgb = load_rgb_uint8(str(img_path))
         height, width, _ = hr_rgb.shape
         if height < self.patch_size or width < self.patch_size:
-            raise ValueError(
-                f"训练图像 {img_path.name} 尺寸 ({height}x{width}) 小于裁剪块大小 ({self.patch_size}x{self.patch_size})。"
-            )
+            pad_h = max(0, self.patch_size - height)
+            pad_w = max(0, self.patch_size - width)
+            hr_rgb = cv2.copyMakeBorder(hr_rgb, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+            height, width, _ = hr_rgb.shape
 
         top = random.randint(0, height - self.patch_size)
         left = random.randint(0, width - self.patch_size)
@@ -126,6 +134,8 @@ class SimpleSRCNN(nn.Module):
 def main():
     set_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True
     print(f"使用计算设备: {device}")
 
     # 0. 定位项目根目录下的 datasets/train、datasets/val 与 output/Task2/<当前脚本名> 文件夹
@@ -163,7 +173,7 @@ def main():
     # =====================================================================
     dataset = SRPatchDataset(
         train_files,
-        patch_size=64,
+        patch_size=128,
         samples_per_epoch=max(512, min(4096, 64 * len(train_files))),
     )
     sample_lr, sample_hr = dataset[0]
@@ -176,7 +186,15 @@ def main():
         f"cat->Batch: {tuple(paired_batch.shape)}"
     )
 
-    dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
+    dataloader = DataLoader(
+        dataset,
+        batch_size=128,
+        shuffle=True,
+        num_workers=2,
+        persistent_workers=True,
+        prefetch_factor=2,
+        pin_memory=torch.cuda.is_available(),
+    )
 
     # =====================================================================
     # Step 2 & Step 3: 搭建模型骨架、损失函数与优化器
@@ -198,8 +216,8 @@ def main():
         model.train()
         running_loss = 0.0
         for lr_batch, hr_batch in dataloader:
-            lr_batch = lr_batch.to(device)
-            hr_batch = hr_batch.to(device)
+            lr_batch = lr_batch.to(device, non_blocking=True)
+            hr_batch = hr_batch.to(device, non_blocking=True)
 
             preds = model(lr_batch)
             loss = criterion(preds, hr_batch)

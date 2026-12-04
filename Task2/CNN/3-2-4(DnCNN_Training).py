@@ -4,6 +4,7 @@
 # 2. 三段式无池化架构（17层）：输入层(Conv+ReLU) -> 15层(Conv+BN+ReLU) -> 输出层(Conv)
 # 3. 训练与评估：自动读取 input/ 全部图片，动态裁剪 64x64 图块并添加 sigma=25 高斯白噪声，用 PSNR/SSIM 评估
 
+from functools import lru_cache
 from pathlib import Path
 import random
 import sys
@@ -43,8 +44,17 @@ def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
     return (img * 255.0).round().astype(np.uint8)
 
 
+@lru_cache(maxsize=16)
+def load_rgb_uint8(img_path_str: str) -> np.ndarray:
+    """带上限 (每个 worker 最多缓存 16 张 uint8 图) 的读图函数，避免重复磁盘解码并锁死内存上限。"""
+    bgr = cv2.imread(img_path_str)
+    if bgr is None:
+        raise ValueError(f"无法解码训练图像: {img_path_str}")
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
 class DenoisePatchDataset(Dataset):
-    """降噪图块数据集：按路径现读现裁（适配大数据集）-> 翻转旋转增强 -> 在线叠加高斯白噪声 (sigma=25)。"""
+    """降噪图块数据集：有界 LRU 缓存 -> 先在 uint8 上裁剪再转 float32 -> 在线叠加高斯白噪声 (sigma=25)。"""
 
     def __init__(
         self,
@@ -65,17 +75,15 @@ class DenoisePatchDataset(Dataset):
         return self.samples_per_epoch
 
     def __getitem__(self, idx: int):
-        # 1. 从 datasets/train/ 中随机抽取一张图，现场解码并动态裁剪 patch_size x patch_size 图块
+        # 1. 从 datasets/train/ 随机抽图（命中缓存免解码），先在 uint8 上裁剪 64x64 再转 float32
         img_path = random.choice(self.image_paths)
-        clean_bgr = cv2.imread(str(img_path))
-        if clean_bgr is None:
-            raise ValueError(f"无法解码训练图像: {img_path}")
-        clean_rgb = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        clean_rgb = load_rgb_uint8(str(img_path))
         h, w, _ = clean_rgb.shape
         if h < self.patch_size or w < self.patch_size:
-            raise ValueError(
-                f"训练图像 {img_path.name} 尺寸 ({h}x{w}) 小于裁剪块大小 ({self.patch_size}x{self.patch_size})。"
-            )
+            pad_h = max(0, self.patch_size - h)
+            pad_w = max(0, self.patch_size - w)
+            clean_rgb = cv2.copyMakeBorder(clean_rgb, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+            h, w, _ = clean_rgb.shape
 
         top = random.randint(0, h - self.patch_size)
         left = random.randint(0, w - self.patch_size)
@@ -90,7 +98,7 @@ class DenoisePatchDataset(Dataset):
         if k_rot > 0:
             clean_patch = np.rot90(clean_patch, k=k_rot)
 
-        clean_tensor = hwc_to_chw_tensor(clean_patch.copy())
+        clean_tensor = hwc_to_chw_tensor(clean_patch.copy().astype(np.float32) / 255.0)
         # 3. 在线生成均值为 0、标准差为 sigma/255 的加性高斯白噪声 (y = x + v)
         noise = torch.randn_like(clean_tensor) * self.sigma_norm
         noisy_tensor = clean_tensor + noise
@@ -128,6 +136,8 @@ class DnCNN(nn.Module):
 def main():
     set_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True
     print(f"使用计算设备: {device}")
 
     # 0. 定位根目录下的 datasets/train、datasets/val 与 output/Task2/<当前脚本名>/
@@ -165,11 +175,19 @@ def main():
     # Step 1: 构建数据集与 DataLoader
     dataset = DenoisePatchDataset(
         train_files,
-        patch_size=64,
+        patch_size=128,
         sigma=sigma,
         samples_per_epoch=max(512, min(4096, 64 * len(train_files))),
     )
-    dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
+    dataloader = DataLoader(
+        dataset,
+        batch_size=64,
+        shuffle=True,
+        num_workers=2,
+        persistent_workers=True,
+        prefetch_factor=2,
+        pin_memory=torch.cuda.is_available(),
+    )
 
     # Step 2 & Step 3: 搭建 17 层 DnCNN、MSELoss 与 Adam 优化器
     model = DnCNN(channels=3, num_layers=17, features=64).to(device)
@@ -187,8 +205,8 @@ def main():
         model.train()
         running_loss = 0.0
         for noisy_batch, clean_batch in dataloader:
-            noisy_batch = noisy_batch.to(device)
-            clean_batch = clean_batch.to(device)
+            noisy_batch = noisy_batch.to(device, non_blocking=True)
+            clean_batch = clean_batch.to(device, non_blocking=True)
 
             preds = model(noisy_batch)
             loss = criterion(preds, clean_batch)
