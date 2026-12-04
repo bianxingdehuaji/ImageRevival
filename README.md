@@ -11,7 +11,8 @@
   - `CNN/3-2-3(SrCNN_Testing).py`：加载 `model/` 权重直接推理修复 `input/` 图像
   - `CNN/3-2-4(DnCNN_Training).py`：17 层残差降噪网络 `DnCNN`（$\sigma = 25$）训练与评估
   - `CNN/3-2-5(DnCNN_Testing).py`：加载 `model/` 中的 `DnCNN` 权重直接对 `input/` 图像去噪
-  - `GAN/`：后续 GAN 路线实战目录
+  - `GAN/4-2-1(SRGAN_Training).py`：4 倍超分对抗生成网络 `SRGAN`（PixelShuffle + VGG 感知损失 + 对抗损失）训练与评估
+  - `GAN/4-2-2(SRGAN_Testing).py`：加载 `model/` 中的 `SRGAN` 生成器权重将 `input/` 图像放大 4 倍
 - `input/`：待处理输入图像
 - `model/`：保存并用于推理的模型权重（`.pth`）
 - `output/`：各脚本运行产物（已配置在 `.gitignore` 中）
