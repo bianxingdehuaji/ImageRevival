@@ -11,6 +11,15 @@ __pycache__/
 # Generated outputs (images, plots, checkpoints)
 output/
 
+# Datasets (keep empty train/val directory structure via .gitkeep)
+datasets/*
+!datasets/train/
+!datasets/val/
+datasets/train/*
+!datasets/train/.gitkeep
+datasets/val/*
+!datasets/val/.gitkeep
+
 # IDE & OS files
 .vscode/
 .idea/

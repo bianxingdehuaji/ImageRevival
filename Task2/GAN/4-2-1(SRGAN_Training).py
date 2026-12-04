@@ -7,6 +7,7 @@
 
 from pathlib import Path
 import random
+import sys
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,6 +19,11 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 import torchvision.models as models
 from tqdm import tqdm
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from db.experiment_db import init_db, log_metric, log_run
 
 
 def set_seed(seed: int = 42) -> None:
@@ -40,39 +46,40 @@ def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
 
 
 class SRGANPatchDataset(Dataset):
-    """4 倍超分图块数据集：随机裁剪 96x96 HR 图块，生成 24x24 LR 输入。"""
+    """4 倍超分图块数据集：按路径现读现裁（适配 DIV2K 等大数据集），生成 24x24 LR -> 96x96 HR。"""
 
     def __init__(
         self,
-        hr_images: list[np.ndarray],
+        image_paths: list[Path],
         hr_patch_size: int = 96,
         scale: int = 4,
         samples_per_epoch: int = 512,
     ):
         super().__init__()
-        if not hr_images:
-            raise ValueError("hr_images 不能为空，至少需要一张训练图像。")
+        if not image_paths:
+            raise ValueError("image_paths 不能为空，至少需要一张训练图像。")
         if hr_patch_size % scale != 0:
             raise ValueError("hr_patch_size 必须能被 scale 整除。")
-        self.hr_images = hr_images
+        self.image_paths = image_paths
         self.hr_patch_size = hr_patch_size
         self.scale = scale
         self.lr_patch_size = hr_patch_size // scale
         self.samples_per_epoch = samples_per_epoch
 
-        for idx, img in enumerate(hr_images):
-            h, w, _ = img.shape
-            if h < hr_patch_size or w < hr_patch_size:
-                raise ValueError(
-                    f"第 {idx + 1} 张图像尺寸 ({h}x{w}) 小于裁剪块大小 ({hr_patch_size}x{hr_patch_size})。"
-                )
-
     def __len__(self) -> int:
         return self.samples_per_epoch
 
     def __getitem__(self, idx: int):
-        hr_rgb = random.choice(self.hr_images)
+        img_path = random.choice(self.image_paths)
+        bgr = cv2.imread(str(img_path))
+        if bgr is None:
+            raise ValueError(f"无法解码训练图像: {img_path}")
+        hr_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         h, w, _ = hr_rgb.shape
+        if h < self.hr_patch_size or w < self.hr_patch_size:
+            raise ValueError(
+                f"训练图像 {img_path.name} 尺寸 ({h}x{w}) 小于裁剪块大小 ({self.hr_patch_size}x{self.hr_patch_size})。"
+            )
         top = random.randint(0, h - self.hr_patch_size)
         left = random.randint(0, w - self.hr_patch_size)
         hr_patch = hr_rgb[top : top + self.hr_patch_size, left : left + self.hr_patch_size]
@@ -222,54 +229,43 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"使用计算设备: {device}")
 
-    # 0. 定位根目录下的 input/ 与 output/Task2/<当前脚本名>/
+    # 0. 定位根目录下的 datasets/train、datasets/val 与 output/Task2/<当前脚本名>/
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent.parent
-    input_dir = project_root / "input"
+    train_dir = project_root / "datasets" / "train"
+    val_dir = project_root / "datasets" / "val"
     output_dir = project_root / "output" / "Task2" / script_path.stem
+    train_dir.mkdir(parents=True, exist_ok=True)
+    val_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     supported_exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-    image_files = (
-        sorted(
-            p for p in input_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in supported_exts
-        )
-        if input_dir.exists()
-        else []
+    train_files = sorted(
+        p for p in train_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in supported_exts
     )
-    if not image_files:
+    val_files = sorted(
+        p for p in val_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in supported_exts
+    )
+    if not train_files:
         raise FileNotFoundError(
-            f"在 {input_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+            f"在训练集目录 {train_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+        )
+    if not val_files:
+        raise FileNotFoundError(
+            f"在验证集目录 {val_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
         )
 
     scale = 4
-    hr_records = []
-    for img_path in image_files:
-        bgr = cv2.imread(str(img_path))
-        if bgr is None:
-            print(f"跳过无法解码的图像文件: {img_path.name}")
-            continue
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        # 裁剪为 4 的整数倍，保证 4 倍下采样/上采样像素严格对齐
-        h, w, _ = rgb.shape
-        h_crop = (h // scale) * scale
-        w_crop = (w // scale) * scale
-        rgb = rgb[:h_crop, :w_crop]
-        hr_records.append((img_path, rgb))
-
-    if not hr_records:
-        raise ValueError(f"在 {input_dir} 中没有可成功解码的图像。")
-
-    print(f"共读取 {len(hr_records)} 张图像用于 4x SRGAN 训练: {', '.join(r[0].name for r in hr_records)}")
+    print(f"训练集: {len(train_files)} 张 | 验证集: {len(val_files)} 张 (4x SRGAN)")
 
     # Step 1: 构建数据集与 DataLoader
-    hr_images = [r[1] for r in hr_records]
     dataset = SRGANPatchDataset(
-        hr_images,
+        train_files,
         hr_patch_size=96,
         scale=scale,
-        samples_per_epoch=256 * len(hr_images),
+        samples_per_epoch=max(512, min(4096, 64 * len(train_files))),
     )
     dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
 
@@ -353,9 +349,19 @@ def main():
 
         pbar_gan.set_postfix(g_loss=f"{avg_g:.5f}", d_loss=f"{avg_d:.5f}")
 
-    # Step 5: 验证与评估 (4 倍超分整图推理 + PSNR/SSIM + 可视化保存)
+    # Step 5: 验证与评估 (4 倍超分整图推理 + PSNR/SSIM + 可视化保存 + 写入数据库)
     netG.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
     netG.eval()
+
+    init_db()
+    run_id = log_run(
+        model_name="SRGAN",
+        task_type=f"SR_{scale}x",
+        epochs=gan_epochs,
+        lr=1e-4,
+        best_loss=best_g_loss,
+        ckpt_path=str(ckpt_path.relative_to(project_root)),
+    )
 
     fig_loss, ax_loss = plt.subplots(figsize=(6, 4))
     ax_loss.plot(range(1, gan_epochs + 1), g_loss_history, label="Generator Loss", linewidth=1.8)
@@ -370,7 +376,16 @@ def main():
     plt.close(fig_loss)
 
     with torch.no_grad():
-        for img_path, hr_uint8 in hr_records:
+        for img_path in val_files:
+            bgr = cv2.imread(str(img_path))
+            if bgr is None:
+                print(f"跳过无法解码的验证图像: {img_path.name}")
+                continue
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            h, w, _ = rgb.shape
+            h_crop = (h // scale) * scale
+            w_crop = (w // scale) * scale
+            hr_uint8 = rgb[:h_crop, :w_crop]
             h, w, _ = hr_uint8.shape
             lr_small = cv2.resize(hr_uint8, (w // scale, h // scale), interpolation=cv2.INTER_CUBIC)
             bicubic_4x = cv2.resize(lr_small, (w, h), interpolation=cv2.INTER_CUBIC)
@@ -384,6 +399,14 @@ def main():
             bic_ssim = ssim(hr_uint8, bicubic_4x, data_range=255, channel_axis=2)
             gan_psnr = psnr(hr_uint8, srgan_uint8, data_range=255)
             gan_ssim = ssim(hr_uint8, srgan_uint8, data_range=255, channel_axis=2)
+            log_metric(
+                run_id,
+                img_path.name,
+                model_psnr=float(gan_psnr),
+                model_ssim=float(gan_ssim),
+                baseline_psnr=float(bic_psnr),
+                baseline_ssim=float(bic_ssim),
+            )
 
             print(
                 f"[{img_path.name}] 4x 超分完成 {tuple(sr_neg1_1.shape)} | "

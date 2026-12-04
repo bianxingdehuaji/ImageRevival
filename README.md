@@ -13,7 +13,10 @@
   - `CNN/3-2-5(DnCNN_Testing).py`：加载 `model/` 中的 `DnCNN` 权重直接对 `input/` 图像去噪
   - `GAN/4-2-1(SRGAN_Training).py`：4 倍超分对抗生成网络 `SRGAN`（PixelShuffle + VGG 感知损失 + 对抗损失）训练与评估
   - `GAN/4-2-2(SRGAN_Testing).py`：加载 `model/` 中的 `SRGAN` 生成器权重将 `input/` 图像放大 4 倍
-- `input/`：待处理输入图像
+- `datasets/`：标准数据集目录（已配置在 `.gitignore` 中，不上传图片）
+  - `datasets/train/`：训练集图片（如 DIV2K）
+  - `datasets/val/`：独立验证 / 测试集图片（如 Set5 / Set14）
+- `input/`：Stage 1 (`Task1/`) 传统算法输入图像
 - `model/`：保存并用于推理的模型权重（`.pth`）
 - `output/`：各脚本运行产物（已配置在 `.gitignore` 中）
 - `Venv_Check.py`：Python / OpenCV / PyTorch / CUDA 环境一键自检脚本

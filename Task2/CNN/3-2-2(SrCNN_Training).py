@@ -6,6 +6,7 @@
 
 from pathlib import Path
 import random
+import sys
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,6 +17,11 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from db.experiment_db import init_db, log_metric, log_run
 
 #第一个函数 set_seed 给定的随机值，帮助程序从不同的角度学习图像
     #这里的随机值从42开始，确保每次运行程序时，随机数生成器都会产生相同的随机数序列，从而保证实验的可重复性。
@@ -39,55 +45,65 @@ def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
 
 
 class SRPatchDataset(Dataset):
-    """自定义超分辨率图块数据集：从多张图像中随机抽图 + 动态随机裁剪 + 随机旋转/翻转增强。"""
+    """自定义超分辨率图块数据集：按路径现读现裁（适配 DIV2K 等大数据集）+ 动态随机裁剪 + 翻转/旋转增强。"""
 
     def __init__(
         self,
-        image_pairs: list[tuple[np.ndarray, np.ndarray]],
+        image_paths: list[Path],
         patch_size: int = 64,
         samples_per_epoch: int = 512,
     ):
         super().__init__()
-        if not image_pairs:
-            raise ValueError("image_pairs 不能为空，至少需要一张训练图像。")
-        self.image_pairs = image_pairs
+        if not image_paths:
+            raise ValueError("image_paths 不能为空，至少需要一张训练图像。")
+        self.image_paths = image_paths
         self.patch_size = patch_size
         self.samples_per_epoch = samples_per_epoch
-
-        for idx, (_, hr_rgb) in enumerate(image_pairs):
-            height, width, _ = hr_rgb.shape
-            if height < patch_size or width < patch_size:
-                raise ValueError(
-                    f"第 {idx + 1} 张图像尺寸 ({height}x{width}) 小于裁剪块大小 ({patch_size}x{patch_size})。"
-                )
 
     def __len__(self) -> int:
         return self.samples_per_epoch
 
     def __getitem__(self, idx: int):
-        # 1. 从全部训练图像中随机抽取一张，并动态随机裁剪 patch_size x patch_size 图块
-        lr_rgb, hr_rgb = random.choice(self.image_pairs)
+        # 1. 从 datasets/train/ 中随机抽取一张图，现场解码并动态裁剪 patch_size x patch_size 图块
+        img_path = random.choice(self.image_paths)
+        hr_bgr = cv2.imread(str(img_path))
+        if hr_bgr is None:
+            raise ValueError(f"无法解码训练图像: {img_path}")
+        hr_rgb = cv2.cvtColor(hr_bgr, cv2.COLOR_BGR2RGB)
         height, width, _ = hr_rgb.shape
+        if height < self.patch_size or width < self.patch_size:
+            raise ValueError(
+                f"训练图像 {img_path.name} 尺寸 ({height}x{width}) 小于裁剪块大小 ({self.patch_size}x{self.patch_size})。"
+            )
+
         top = random.randint(0, height - self.patch_size)
         left = random.randint(0, width - self.patch_size)
-        lr_patch = lr_rgb[top : top + self.patch_size, left : left + self.patch_size]
         hr_patch = hr_rgb[top : top + self.patch_size, left : left + self.patch_size]
 
         # 2. 随机水平翻转 / 垂直翻转 / 90 度旋转数据增强
         if random.random() < 0.5:
-            lr_patch = np.fliplr(lr_patch)
             hr_patch = np.fliplr(hr_patch)
         if random.random() < 0.5:
-            lr_patch = np.flipud(lr_patch)
             hr_patch = np.flipud(hr_patch)
         k_rot = random.randint(0, 3)
         if k_rot > 0:
-            lr_patch = np.rot90(lr_patch, k=k_rot)
             hr_patch = np.rot90(hr_patch, k=k_rot)
 
-        # copy() 确保负步长切片连续，再通过 permute 转为 [C, H, W]
-        lr_tensor = hwc_to_chw_tensor(lr_patch.copy())
-        hr_tensor = hwc_to_chw_tensor(hr_patch.copy())
+        hr_patch = hr_patch.copy()
+        lr_small = cv2.resize(
+            hr_patch,
+            (self.patch_size // 2, self.patch_size // 2),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        lr_patch = cv2.resize(
+            lr_small,
+            (self.patch_size, self.patch_size),
+            interpolation=cv2.INTER_CUBIC,
+        )
+
+        # 归一化到 [0, 1] 并通过 permute 转为 [C, H, W]
+        lr_tensor = hwc_to_chw_tensor(lr_patch.astype(np.float32) / 255.0)
+        hr_tensor = hwc_to_chw_tensor(hr_patch.astype(np.float32) / 255.0)
         return lr_tensor, hr_tensor
 
 
@@ -112,72 +128,54 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"使用计算设备: {device}")
 
-    # 0. 定位项目根目录下的 input 与 output/Task2/<当前脚本名> 文件夹
+    # 0. 定位项目根目录下的 datasets/train、datasets/val 与 output/Task2/<当前脚本名> 文件夹
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent.parent
-    input_dir = project_root / "input"
+    train_dir = project_root / "datasets" / "train"
+    val_dir = project_root / "datasets" / "val"
     output_dir = project_root / "output" / "Task2" / script_path.stem
+    train_dir.mkdir(parents=True, exist_ok=True)
+    val_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     supported_exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-    image_files = (
-        sorted(
-            p
-            for p in input_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in supported_exts
-        )
-        if input_dir.exists()
-        else []
+    train_files = sorted(
+        p for p in train_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in supported_exts
     )
-    if not image_files:
+    val_files = sorted(
+        p for p in val_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in supported_exts
+    )
+    if not train_files:
         raise FileNotFoundError(
-            f"在 {input_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+            f"在训练集目录 {train_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+        )
+    if not val_files:
+        raise FileNotFoundError(
+            f"在验证集目录 {val_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
         )
 
-    # 读取 input/ 下的全部支持图像，并为每张图像构造 2 倍 Bicubic 退化输入
-    records = []
-    for img_path in image_files:
-        hr_bgr = cv2.imread(str(img_path))
-        if hr_bgr is None:
-            print(f"跳过无法解码的图像文件: {img_path.name}")
-            continue
-        hr_rgb_uint8 = cv2.cvtColor(hr_bgr, cv2.COLOR_BGR2RGB)
-        h, w, _ = hr_rgb_uint8.shape
-
-        lr_down = cv2.resize(hr_rgb_uint8, (w // 2, h // 2), interpolation=cv2.INTER_CUBIC)
-        lr_bicubic_uint8 = cv2.resize(lr_down, (w, h), interpolation=cv2.INTER_CUBIC)
-
-        hr_float = hr_rgb_uint8.astype(np.float32) / 255.0
-        lr_float = lr_bicubic_uint8.astype(np.float32) / 255.0
-        records.append((img_path, lr_bicubic_uint8, hr_rgb_uint8, lr_float, hr_float))
-
-    if not records:
-        raise ValueError(f"在 {input_dir} 中没有可成功解码的图像。")
-
-    print(f"共读取 {len(records)} 张输入图像: {', '.join(r[0].name for r in records)}")
+    print(f"训练集 ({train_dir.name}): {len(train_files)} 张 | 验证集 ({val_dir.name}): {len(val_files)} 张")
 
     # =====================================================================
     # Step 1: 数据张量准备与维度变换演示 (permute, unsqueeze, cat)
     # =====================================================================
-    _, _, _, sample_lr_float, sample_hr_float = records[0]
-    lr_chw = hwc_to_chw_tensor(sample_lr_float)  # [3, H, W]
-    hr_chw = hwc_to_chw_tensor(sample_hr_float)  # [3, H, W]
-    lr_bchw = lr_chw.unsqueeze(0)                # [1, 3, H, W]
-    hr_bchw = hr_chw.unsqueeze(0)                # [1, 3, H, W]
-    paired_batch = torch.cat([lr_bchw, hr_bchw], dim=0)  # [2, 3, H, W]
+    dataset = SRPatchDataset(
+        train_files,
+        patch_size=64,
+        samples_per_epoch=max(512, min(4096, 64 * len(train_files))),
+    )
+    sample_lr, sample_hr = dataset[0]
+    lr_bchw = sample_lr.unsqueeze(0)
+    hr_bchw = sample_hr.unsqueeze(0)
+    paired_batch = torch.cat([lr_bchw, hr_bchw], dim=0)
     print(
-        f"张量维度变换验证 -> HWC: {sample_lr_float.shape} | "
-        f"permute->CHW: {tuple(lr_chw.shape)} | "
+        f"张量维度变换验证 -> CHW: {tuple(sample_lr.shape)} | "
         f"unsqueeze->BCHW: {tuple(lr_bchw.shape)} | "
         f"cat->Batch: {tuple(paired_batch.shape)}"
     )
 
-    image_pairs = [(r[3], r[4]) for r in records]
-    dataset = SRPatchDataset(
-        image_pairs,
-        patch_size=64,
-        samples_per_epoch=512 * len(image_pairs),
-    )
     dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
 
     # =====================================================================
@@ -221,10 +219,20 @@ def main():
         pbar.set_postfix(loss=f"{avg_loss:.6f}", best=f"{best_loss:.6f}")
 
     # =====================================================================
-    # Step 5: 验证与评估 (torch.no_grad 逐张整图推理 + PSNR/SSIM + 可视化保存)
+    # Step 5: 验证与评估 (torch.no_grad 逐张整图推理 + PSNR/SSIM + 可视化保存 + 写入数据库)
     # =====================================================================
     model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
     model.eval()
+
+    init_db()
+    run_id = log_run(
+        model_name="SimpleSRCNN",
+        task_type="SR_2x",
+        epochs=num_epochs,
+        lr=1e-3,
+        best_loss=best_loss,
+        ckpt_path=str(ckpt_path.relative_to(project_root)),
+    )
 
     # 绘制训练 Loss 曲线
     fig_loss, ax_loss = plt.subplots(figsize=(6, 4))
@@ -238,7 +246,17 @@ def main():
     plt.close(fig_loss)
 
     with torch.no_grad():
-        for img_path, lr_bicubic_uint8, hr_rgb_uint8, lr_float, _ in records:
+        for img_path in val_files:
+            hr_bgr = cv2.imread(str(img_path))
+            if hr_bgr is None:
+                print(f"跳过无法解码的验证图像: {img_path.name}")
+                continue
+            hr_rgb_uint8 = cv2.cvtColor(hr_bgr, cv2.COLOR_BGR2RGB)
+            h, w, _ = hr_rgb_uint8.shape
+            lr_down = cv2.resize(hr_rgb_uint8, (w // 2, h // 2), interpolation=cv2.INTER_CUBIC)
+            lr_bicubic_uint8 = cv2.resize(lr_down, (w, h), interpolation=cv2.INTER_CUBIC)
+            lr_float = lr_bicubic_uint8.astype(np.float32) / 255.0
+
             input_tensor = hwc_to_chw_tensor(lr_float).unsqueeze(0).to(device)  # [1, 3, H, W]
             sr_tensor = model(input_tensor)
             sr_rgb_uint8 = chw_tensor_to_hwc_uint8(sr_tensor.squeeze(0))
@@ -247,6 +265,14 @@ def main():
             bicubic_ssim = ssim(hr_rgb_uint8, lr_bicubic_uint8, data_range=255, channel_axis=2)
             srcnn_psnr = psnr(hr_rgb_uint8, sr_rgb_uint8, data_range=255)
             srcnn_ssim = ssim(hr_rgb_uint8, sr_rgb_uint8, data_range=255, channel_axis=2)
+            log_metric(
+                run_id,
+                img_path.name,
+                model_psnr=float(srcnn_psnr),
+                model_ssim=float(srcnn_ssim),
+                baseline_psnr=float(bicubic_psnr),
+                baseline_ssim=float(bicubic_ssim),
+            )
 
             print(
                 f"[{img_path.name}] 推理完成 {tuple(sr_tensor.shape)} | "

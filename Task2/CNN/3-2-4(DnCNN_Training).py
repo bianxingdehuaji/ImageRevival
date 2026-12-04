@@ -6,6 +6,7 @@
 
 from pathlib import Path
 import random
+import sys
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,6 +17,11 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from db.experiment_db import init_db, log_metric, log_run
 
 
 def set_seed(seed: int = 42) -> None:
@@ -38,37 +44,39 @@ def chw_tensor_to_hwc_uint8(tensor_chw: torch.Tensor) -> np.ndarray:
 
 
 class DenoisePatchDataset(Dataset):
-    """降噪图块数据集：动态裁剪干净图块 -> 随机翻转旋转增强 -> 在线叠加高斯白噪声 (sigma=25)。"""
+    """降噪图块数据集：按路径现读现裁（适配大数据集）-> 翻转旋转增强 -> 在线叠加高斯白噪声 (sigma=25)。"""
 
     def __init__(
         self,
-        clean_images: list[np.ndarray],
+        image_paths: list[Path],
         patch_size: int = 64,
         sigma: float = 25.0,
         samples_per_epoch: int = 512,
     ):
         super().__init__()
-        if not clean_images:
-            raise ValueError("clean_images 不能为空，至少需要一张训练图像。")
-        self.clean_images = clean_images
+        if not image_paths:
+            raise ValueError("image_paths 不能为空，至少需要一张训练图像。")
+        self.image_paths = image_paths
         self.patch_size = patch_size
         self.sigma_norm = sigma / 255.0
         self.samples_per_epoch = samples_per_epoch
-
-        for idx, img in enumerate(clean_images):
-            h, w, _ = img.shape
-            if h < patch_size or w < patch_size:
-                raise ValueError(
-                    f"第 {idx + 1} 张图像尺寸 ({h}x{w}) 小于裁剪块大小 ({patch_size}x{patch_size})。"
-                )
 
     def __len__(self) -> int:
         return self.samples_per_epoch
 
     def __getitem__(self, idx: int):
-        # 1. 随机抽取一张干净图像并动态裁剪 patch_size x patch_size 图块
-        clean_rgb = random.choice(self.clean_images)
+        # 1. 从 datasets/train/ 中随机抽取一张图，现场解码并动态裁剪 patch_size x patch_size 图块
+        img_path = random.choice(self.image_paths)
+        clean_bgr = cv2.imread(str(img_path))
+        if clean_bgr is None:
+            raise ValueError(f"无法解码训练图像: {img_path}")
+        clean_rgb = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         h, w, _ = clean_rgb.shape
+        if h < self.patch_size or w < self.patch_size:
+            raise ValueError(
+                f"训练图像 {img_path.name} 尺寸 ({h}x{w}) 小于裁剪块大小 ({self.patch_size}x{self.patch_size})。"
+            )
+
         top = random.randint(0, h - self.patch_size)
         left = random.randint(0, w - self.patch_size)
         clean_patch = clean_rgb[top : top + self.patch_size, left : left + self.patch_size]
@@ -122,57 +130,44 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"使用计算设备: {device}")
 
-    # 0. 定位根目录下的 input/ 与 output/Task2/<当前脚本名>/
+    # 0. 定位根目录下的 datasets/train、datasets/val 与 output/Task2/<当前脚本名>/
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent.parent
-    input_dir = project_root / "input"
+    train_dir = project_root / "datasets" / "train"
+    val_dir = project_root / "datasets" / "val"
     output_dir = project_root / "output" / "Task2" / script_path.stem
+    train_dir.mkdir(parents=True, exist_ok=True)
+    val_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     supported_exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-    image_files = (
-        sorted(
-            p for p in input_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in supported_exts
-        )
-        if input_dir.exists()
-        else []
+    train_files = sorted(
+        p for p in train_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in supported_exts
     )
-    if not image_files:
+    val_files = sorted(
+        p for p in val_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in supported_exts
+    )
+    if not train_files:
         raise FileNotFoundError(
-            f"在 {input_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+            f"在训练集目录 {train_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
+        )
+    if not val_files:
+        raise FileNotFoundError(
+            f"在验证集目录 {val_dir} 中未找到任何图片（支持格式: {', '.join(sorted(supported_exts))}）。"
         )
 
     sigma = 25.0
     sigma_norm = sigma / 255.0
-
-    # 读取 input/ 下全部图像并固定生成一套用于最终评估的含噪图
-    records = []
-    for img_path in image_files:
-        clean_bgr = cv2.imread(str(img_path))
-        if clean_bgr is None:
-            print(f"跳过无法解码的图像文件: {img_path.name}")
-            continue
-        clean_rgb_uint8 = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
-        clean_float = clean_rgb_uint8.astype(np.float32) / 255.0
-
-        noise = np.random.normal(0.0, sigma_norm, clean_float.shape).astype(np.float32)
-        noisy_float = np.clip(clean_float + noise, 0.0, 1.0)
-        noisy_uint8 = (noisy_float * 255.0).round().astype(np.uint8)
-        records.append((img_path, clean_rgb_uint8, clean_float, noisy_uint8, noisy_float))
-
-    if not records:
-        raise ValueError(f"在 {input_dir} 中没有可成功解码的图像。")
-
-    print(f"共读取 {len(records)} 张图像 (sigma={int(sigma)}): {', '.join(r[0].name for r in records)}")
+    print(f"训练集: {len(train_files)} 张 | 验证集: {len(val_files)} 张 (sigma={int(sigma)})")
 
     # Step 1: 构建数据集与 DataLoader
-    clean_images = [r[2] for r in records]
     dataset = DenoisePatchDataset(
-        clean_images,
+        train_files,
         patch_size=64,
         sigma=sigma,
-        samples_per_epoch=512 * len(clean_images),
+        samples_per_epoch=max(512, min(4096, 64 * len(train_files))),
     )
     dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
 
@@ -212,9 +207,19 @@ def main():
 
         pbar.set_postfix(loss=f"{avg_loss:.6f}", best=f"{best_loss:.6f}")
 
-    # Step 5: 验证与评估 (torch.no_grad 逐张整图去噪 + PSNR/SSIM + 可视化保存)
+    # Step 5: 验证与评估 (torch.no_grad 逐张整图去噪 + PSNR/SSIM + 可视化保存 + 写入数据库)
     model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
     model.eval()
+
+    init_db()
+    run_id = log_run(
+        model_name="DnCNN",
+        task_type=f"Denoise_sigma{int(sigma)}",
+        epochs=num_epochs,
+        lr=1e-3,
+        best_loss=best_loss,
+        ckpt_path=str(ckpt_path.relative_to(project_root)),
+    )
 
     fig_loss, ax_loss = plt.subplots(figsize=(6, 4))
     ax_loss.plot(range(1, num_epochs + 1), loss_history, linewidth=1.8)
@@ -227,7 +232,17 @@ def main():
     plt.close(fig_loss)
 
     with torch.no_grad():
-        for img_path, clean_rgb_uint8, _, noisy_uint8, noisy_float in records:
+        for img_path in val_files:
+            clean_bgr = cv2.imread(str(img_path))
+            if clean_bgr is None:
+                print(f"跳过无法解码的验证图像: {img_path.name}")
+                continue
+            clean_rgb_uint8 = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2RGB)
+            clean_float = clean_rgb_uint8.astype(np.float32) / 255.0
+            noise = np.random.normal(0.0, sigma_norm, clean_float.shape).astype(np.float32)
+            noisy_float = np.clip(clean_float + noise, 0.0, 1.0)
+            noisy_uint8 = (noisy_float * 255.0).round().astype(np.uint8)
+
             input_tensor = hwc_to_chw_tensor(noisy_float).unsqueeze(0).to(device)
             denoised_tensor = model(input_tensor)
             denoised_uint8 = chw_tensor_to_hwc_uint8(denoised_tensor.squeeze(0))
@@ -236,6 +251,14 @@ def main():
             noisy_ssim = ssim(clean_rgb_uint8, noisy_uint8, data_range=255, channel_axis=2)
             dncnn_psnr = psnr(clean_rgb_uint8, denoised_uint8, data_range=255)
             dncnn_ssim = ssim(clean_rgb_uint8, denoised_uint8, data_range=255, channel_axis=2)
+            log_metric(
+                run_id,
+                img_path.name,
+                model_psnr=float(dncnn_psnr),
+                model_ssim=float(dncnn_ssim),
+                baseline_psnr=float(noisy_psnr),
+                baseline_ssim=float(noisy_ssim),
+            )
 
             print(
                 f"[{img_path.name}] 去噪完成 {tuple(denoised_tensor.shape)} | "

@@ -40,13 +40,14 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"使用计算设备: {device}")
 
-    # 1. 定位根目录下的 model/、input/ 与 output/Task2/<当前脚本名>/
+    # 1. 定位根目录下的 model/、datasets/val/ 与 output/Task2/<当前脚本名>/
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent.parent
     model_dir = project_root / "model"
-    input_dir = project_root / "input"
+    input_dir = project_root / "datasets" / "val"
     output_dir = project_root / "output" / "Task2" / script_path.stem
     model_dir.mkdir(parents=True, exist_ok=True)
+    input_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # 2. 自动扫描 model/ 文件夹下的 SRCNN 权重文件（优先匹配含 srcnn 的文件名）
