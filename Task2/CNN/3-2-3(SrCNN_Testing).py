@@ -101,11 +101,7 @@ def main():
             restored_tensor = model(input_tensor)
             restored_rgb = chw_tensor_to_hwc_uint8(restored_tensor.squeeze(0))
 
-            # 保存修复后的单图
-            out_img_path = output_dir / f"{img_path.stem}_restored.png"
-            cv2.imwrite(str(out_img_path), cv2.cvtColor(restored_rgb, cv2.COLOR_RGB2BGR))
-
-            # 保存输入 vs 模型输出并排对比图
+            # [输出策略声明] output/ 目录仅保留输入 vs 复原并排对比图 (*_comparison.png)，不单独保存单张输出图以控制磁盘占用
             fig, axes = plt.subplots(1, 2, figsize=(10, 5))
             axes[0].imshow(rgb_uint8)
             axes[0].set_title("Input")
@@ -120,7 +116,7 @@ def main():
             fig.savefig(cmp_path, dpi=150, bbox_inches="tight")
             plt.close(fig)
 
-            print(f"推理完成: {img_path.name} -> {out_img_path.name}")
+            print(f"推理完成: {img_path.name} -> {cmp_path.name}")
 
     print(f"所有推理结果已保存至: {output_dir}")
 

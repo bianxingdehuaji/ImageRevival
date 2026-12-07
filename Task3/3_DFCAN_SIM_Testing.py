@@ -162,9 +162,7 @@ def main():
             raw_tensor = torch.from_numpy(raw_stack).unsqueeze(0).float().to(device)
             sr_2x = model(raw_tensor).squeeze(0).squeeze(0).cpu().clamp(0.0, 1.0).numpy()
 
-            out_path = output_dir / f"{stem}_dfcan_sim_2x.png"
-            cv2.imwrite(str(out_path), (sr_2x * 255.0).round().astype(np.uint8))
-
+            # [输出策略声明] output/ 目录仅保留对比图 (*_comparison.png)，不单独保存单张输出图以控制磁盘占用
             fig, axes = plt.subplots(1, 3, figsize=(12, 4))
             axes[0].imshow(raw_stack[0], cmap="inferno")
             axes[0].set_title("Raw SIM Frame #1")
@@ -179,10 +177,11 @@ def main():
             axes[2].axis("off")
 
             fig.tight_layout()
-            fig.savefig(output_dir / f"{stem}_sim_infer_comparison.png", dpi=150, bbox_inches="tight")
+            cmp_path = output_dir / f"{stem}_sim_infer_comparison.png"
+            fig.savefig(cmp_path, dpi=150, bbox_inches="tight")
             plt.close(fig)
 
-            print(f"SIM 推理完成: {stem} -> {out_path.name} {sr_2x.shape}")
+            print(f"SIM 推理完成: {stem} -> {cmp_path.name} {sr_2x.shape}")
 
     print(f"所有 SIM 推理结果已保存至: {output_dir}")
 

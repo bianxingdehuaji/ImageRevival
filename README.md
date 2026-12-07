@@ -55,7 +55,8 @@ ImageRevival/
 │   ├── sim_physics.py                  # 圆孔衍射 OTF、9 帧条纹物理正演、Gustafsson 频域维纳重建与 TIFF 栈加载
 │   ├── 1_Wiener_SIM_Baseline.py        # 传统频域解调 Wiener-SIM 重建基线（支持 --demo 内置仿真标本自检）
 │   ├── 2_DFCAN_SIM_Training.py         # 傅里叶通道注意力网络 DFCAN-SIM 训练、三方对比与自动入库
-│   └── 3_DFCAN_SIM_Testing.py          # 加载 model/ 中 SIM 权重对 9 帧条纹栈独立推理
+│   ├── 3_DFCAN_SIM_Testing.py          # 加载 model/ 中最新 SIM 权重对 9 帧条纹栈独立推理
+│   └── prepare_biosr.py                # BioSR (.mrc) 归类、16-bit 无损 TIFF 转换与 train/val 划分
 ├── db/                                 # SQLite3 实验记录与指标追踪模块
 │   ├── experiment_db.py                # 自然图像实验表 (runs / metrics) 接口与查询
 │   ├── experiments.db                  # Task2 自然图像实验数据库
@@ -68,10 +69,11 @@ ImageRevival/
 │       ├── train/                      # SIM 训练集 (raw/ 放 9 帧原始 TIFF 栈，gt/ 放 2x 真值图)
 │       └── val/                        # SIM 独立测试集 (raw/ 与 gt/)
 ├── input/                              # Task1 传统图像处理示例输入图
-├── model/                              # 已训练保存的最佳模型权重 (.pth)
+├── model/                              # 统一存放各次训练的最佳模型权重 (按时间戳版本化保存，推理自动加载最新版)
 │   ├── simple_srcnn_best.pth
 │   ├── dncnn_best.pth
-│   └── srgan_generator_best.pth
+│   ├── srgan_generator_best.pth
+│   └── sim_dfcan_best_20261207_201949.pth
 ├── output/                             # 运行生成的复原图、对比图与 Loss 曲线（已忽略）
 ├── Venv_Check.py                       # Python / OpenCV / PyTorch / CUDA 一键环境自检脚本
 └── requirements.txt                    # Python 依赖包列表
@@ -89,6 +91,7 @@ ImageRevival/
 | 阶段二（CNN） | `SimpleSRCNN` | 2× 超分辨率 | 3 层等尺寸卷积 + `ReLU` 非线性映射 | `31.24 dB` (Bicubic) → **`32.97 dB / 0.9781`** | 多层可学习卷积核配合 `ReLU` 条件激活明显优于固定拉普拉斯锐化核 |
 | 阶段三（路线 A） | `DnCNN`（17 层） | 去噪 ($\sigma=25$) | 无池化等尺寸卷积 + BN + **残差噪声预测** $y - R(y)$ | `21.99 dB` (Noisy) → **`29.43 ~ 30.49 dB`**（提升 `+7.4 ~ +8.5 dB`） | 学习零均值噪声残差比直接拟合整幅图像收敛快得多 |
 | 阶段三（路线 B） | `SRGAN` | 4× 超分辨率 | 残差块 + `PixelShuffle` + **VGG19 感知损失 + 对抗损失** | `25.57 dB` (Bicubic 4×) → `25.26 dB` (SRGAN 4×) | 验证了“保真度-感知度权衡”：GAN 倾向合成锐利高频纹理，像素级 PSNR 未必最高但能缓解纯 MSE 的平滑模糊感 |
+| 阶段三扩展（Task3） | `DFCAN-SIM` | 2× 结构光显微超分（9 帧） | **傅里叶通道注意力 (`FCALayer`)** + `PixelShuffle` + 空频联合 L1 损失 | BioSR 16 组未见细胞：宽场 `21.29 dB` → **`29.77 dB`**（净提升 **`+8.48 dB`**） | 利用 3 方向×3 相位莫尔条纹真实编码超衍射高频，结合 BF16 AMP 混合精度大幅加速并在低信噪比下有效抑制伪影 |
 
 ### 工程细节改进记录
 1. **内存与 DataLoader 管线优化**：针对多张高清图训练时频繁整图 `cv2.imread` 与全图转 `float32` 引起的系统内存暴涨问题，改为 **有界 `@lru_cache` 缓存 `uint8` 原图 + 先裁剪 `128×128` 小块再转 `float32`**，并启用 `pin_memory=True`、异步 `non_blocking=True`、`cudnn.benchmark=True` 与双进程预取，稳定控制内存并提升 RTX 4060 利用率。
@@ -129,6 +132,13 @@ python "Task2/CNN/3-2-3(SrCNN_Testing).py"
 python "Task2/CNN/3-2-5(DnCNN_Testing).py"
 python "Task2/GAN/4-2-2(SRGAN_Testing).py"
 
-# 4) 查看 SQLite 实验记录排行榜与统计结果
+# 4) Task3 结构光显微超分辨率 (SIM)
+python Task3/prepare_biosr.py                 # 将 BioSR .mrc 转换为 16-bit TIFF 并划分 train/val
+python Task3/1_Wiener_SIM_Baseline.py --demo  # 传统频域 Wiener-SIM 仿真自检
+python Task3/2_DFCAN_SIM_Training.py          # DFCAN-SIM 训练 (BF16 AMP) 与 BioSR 独立验证
+python Task3/3_DFCAN_SIM_Testing.py           # 自动加载 model/ 最新 SIM 权重独立推理
+
+# 5) 查看 SQLite 实验记录排行榜与统计结果
 python db/experiment_db.py
+python db/sim_experiment_db.py
 ```

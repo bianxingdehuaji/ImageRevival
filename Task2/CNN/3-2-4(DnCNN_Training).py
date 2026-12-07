@@ -288,15 +288,7 @@ def main():
                 f"DnCNN: {dncnn_psnr:.2f} dB / {dncnn_ssim:.4f}"
             )
 
-            cv2.imwrite(
-                str(output_dir / f"{img_path.stem}_noisy.png"),
-                cv2.cvtColor(noisy_uint8, cv2.COLOR_RGB2BGR),
-            )
-            cv2.imwrite(
-                str(output_dir / f"{img_path.stem}_dncnn.png"),
-                cv2.cvtColor(denoised_uint8, cv2.COLOR_RGB2BGR),
-            )
-
+            # [输出策略声明] output/ 目录仅保留对比图 (*_comparison.png) 与训练 Loss 曲线，不保存单张去噪/含噪图以控制磁盘占用
             fig_cmp, axes = plt.subplots(1, 3, figsize=(15, 5))
             panels = [
                 ("Original (Clean)", clean_rgb_uint8),

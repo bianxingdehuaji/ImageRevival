@@ -394,8 +394,7 @@ def main():
                 f"DFCAN-SIM: {dl_psnr:.2f} dB / SSIM {dl_ssim:.4f} (NRMSE {dl_nrmse:.4f})"
             )
 
-            cv2.imwrite(str(output_dir / f"{gt_path.stem}_dfcan_sim.png"), (pred_2x * 255.0).round().astype(np.uint8))
-
+            # [输出策略声明] output/ 目录仅保留对比图 (*_comparison.png) 与训练 Loss 曲线，不保存单张输出图以控制磁盘占用
             panels = [(f"Widefield 2x\nPSNR: {wf_psnr:.2f} dB", wf_2x)]
             if wiener_2x is not None and wiener_psnr is not None:
                 panels.append((f"Wiener-SIM 2x\nPSNR: {wiener_psnr:.2f} dB", wiener_2x))

@@ -302,16 +302,7 @@ def main():
                 f"SimpleSRCNN: {srcnn_psnr:.2f} dB / {srcnn_ssim:.4f}"
             )
 
-            # 保存单张复原图像 (OpenCV 需转为 BGR)
-            cv2.imwrite(
-                str(output_dir / f"{img_path.stem}_bicubic.png"),
-                cv2.cvtColor(lr_bicubic_uint8, cv2.COLOR_RGB2BGR),
-            )
-            cv2.imwrite(
-                str(output_dir / f"{img_path.stem}_srcnn.png"),
-                cv2.cvtColor(sr_rgb_uint8, cv2.COLOR_RGB2BGR),
-            )
-
+            # [输出策略声明] output/ 目录仅保留对比图 (*_comparison.png) 与训练 Loss 曲线，不保存单张复原/退化图以控制磁盘占用
             # 绘制并排对比图 (Original HR vs Bicubic 2x vs SimpleSRCNN)
             fig_cmp, axes = plt.subplots(1, 3, figsize=(15, 5))
             panels = [

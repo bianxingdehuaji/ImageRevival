@@ -153,9 +153,7 @@ def main():
             sr_tensor = model(input_tensor)
             sr_rgb = chw_tensor_to_hwc_uint8(sr_tensor.squeeze(0))
 
-            out_img_path = output_dir / f"{img_path.stem}_rcan_{scale}x.png"
-            cv2.imwrite(str(out_img_path), cv2.cvtColor(sr_rgb, cv2.COLOR_RGB2BGR))
-
+            # [输出策略声明] output/ 目录仅保留输入 vs 放大并排对比图 (*_comparison.png)，不单独保存单张输出图以控制磁盘占用
             fig, axes = plt.subplots(1, 2, figsize=(12, 6))
             axes[0].imshow(rgb_uint8)
             axes[0].set_title(f"Input ({w}x{h})")
@@ -166,10 +164,11 @@ def main():
             axes[1].axis("off")
 
             fig.tight_layout()
-            fig.savefig(output_dir / f"{img_path.stem}_rcan_comparison.png", dpi=150, bbox_inches="tight")
+            cmp_path = output_dir / f"{img_path.stem}_rcan_comparison.png"
+            fig.savefig(cmp_path, dpi=150, bbox_inches="tight")
             plt.close(fig)
 
-            print(f"{scale}x 放大完成: {img_path.name} ({w}x{h}) -> {out_img_path.name} ({w * scale}x{h * scale})")
+            print(f"{scale}x 放大完成: {img_path.name} ({w}x{h}) -> {cmp_path.name} ({w * scale}x{h * scale})")
 
     print(f"所有 RCAN 推理结果已保存至: {output_dir}")
 
