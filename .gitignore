@@ -15,10 +15,29 @@ output/
 datasets/*
 !datasets/train/
 !datasets/val/
+!datasets/sim/
 datasets/train/*
 !datasets/train/.gitkeep
 datasets/val/*
 !datasets/val/.gitkeep
+datasets/sim/*
+!datasets/sim/README.md
+!datasets/sim/train/
+!datasets/sim/val/
+datasets/sim/train/*
+!datasets/sim/train/raw/
+!datasets/sim/train/gt/
+datasets/sim/train/raw/*
+!datasets/sim/train/raw/.gitkeep
+datasets/sim/train/gt/*
+!datasets/sim/train/gt/.gitkeep
+datasets/sim/val/*
+!datasets/sim/val/raw/
+!datasets/sim/val/gt/
+datasets/sim/val/raw/*
+!datasets/sim/val/raw/.gitkeep
+datasets/sim/val/gt/*
+!datasets/sim/val/gt/.gitkeep
 
 # IDE & OS files
 .vscode/

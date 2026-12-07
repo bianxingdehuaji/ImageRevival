@@ -16,11 +16,16 @@
   - [x] 自定义 `Dataset`（动态随机裁剪 Patch + 随机翻转 / 90° 旋转增强）与高效 `DataLoader` 管线
   - [x] 训练脚本与独立推理脚本（`.pth` 权重加载复用）解耦
 - [x] **阶段三：图像复原两大经典范式实战（核心代表模型已完成）**
-  - [x] **路线 A（确定性高保真 CNN）**：复现 `SimpleSRCNN`（2× 超分）与 **17 层残差去噪网络 `DnCNN`**（残差学习 $R(y) \approx v$）
+  - [x] **路线 A（确定性高保真 CNN）**：复现 `SimpleSRCNN`（2× 超分）、**17 层残差去噪网络 `DnCNN`** 与 **通道注意力超分网络 `RCAN`**（RIR 残差中残差 + `CALayer`）
   - [x] **路线 B（视觉感知对抗生成 GAN）**：复现 **`SRResNet → SRGAN`**（残差主干 + 两次 `PixelShuffle` 4× 亚像素上采样 + 冻结 `VGG19` 感知损失 + 判别器对抗博弈）
   - [x] **工程化升级**：标准数据集 `datasets/train` 与 `datasets/val` 分离、有界 `LRU` 缓存防内存溢出、引入 **SQLite3 实验数据库**（`db/experiments.db`）自动追踪每次训练超参数与评测指标
-  - [ ] 进阶 CNN 结构补充：`U-Net`（多尺度编解码跳连）、`RCAN`（通道注意力机制）
+  - [ ] 进阶 CNN 结构补充：`U-Net`（多尺度编解码跳连）
   - [ ] 进阶盲超分补充：`ESRGAN` / `Real-ESRGAN`（移除 BN + RRDB 密集残差块）
+- [x] **阶段三扩展（Task3）：光学显微计算成像 —— 扫描结构光超分辨率（SIM）**
+  - [x] 建立圆孔衍射极限 OTF 与 3 方向 × 3 相位（9 帧）正弦条纹照明 + 泊松-高斯噪声物理正演模型（`Task3/sim_physics.py`）
+  - [x] 实现经典 **Gustafsson 频域相位解调 + 亚像素频移 + 广义维纳滤波（Wiener-SIM）** 2× 突破衍射极限重建基线
+  - [x] 实现深度学习 **傅里叶通道注意力网络 `DFCAN-SIM`**（9 帧多通道融合 + 2D FFT 频谱通道注意力 `FCALayer` + 空频联合损失）
+  - [x] 建立独立 SIM 数据集目录（`datasets/sim/{train,val}/{raw,gt}`）与独立 SIM 实验数据库（`db/sim_experiments.db`）
 - [ ] **阶段四：现代前沿架构与工业级开源框架（规划中）**
   - [ ] Transformer 局部窗口自注意力复原架构（`SwinIR` / `Restormer`）
   - [ ] 熟悉 `BasicSR` 框架配置与标准基准集（DIV2K + Set5 / Set14 / Urban100）全量评测
@@ -40,16 +45,28 @@ ImageRevival/
 │   │   ├── 3-2-2(SrCNN_Training).py    # SimpleSRCNN (2x 超分) 训练、验证与自动入库
 │   │   ├── 3-2-3(SrCNN_Testing).py     # 加载 model/ 中 SRCNN 权重对验证集图像直接推理
 │   │   ├── 3-2-4(DnCNN_Training).py    # 17 层残差 DnCNN (σ=25 去噪) 训练、验证与自动入库
-│   │   └── 3-2-5(DnCNN_Testing).py     # 加载 model/ 中 DnCNN 权重对验证集图像直接去噪
+│   │   ├── 3-2-5(DnCNN_Testing).py     # 加载 model/ 中 DnCNN 权重对验证集图像直接去噪
+│   │   ├── 4-1-1(RCAN_Training).py     # RCAN (通道注意力 RIR 2x 超分) 训练、验证与自动入库
+│   │   └── 4-1-2(RCAN_Testing).py      # 加载 model/ 中 RCAN 权重对验证集图像执行 2x 超分
 │   └── GAN/                            # 路线 B：视觉逼真度对抗生成 GAN
 │       ├── 4-2-1(SRGAN_Training).py    # 4x SRGAN 两阶段训练 (SRResNet 预热 + VGG19 感知/对抗微调)
 │       └── 4-2-2(SRGAN_Testing).py     # 加载 model/ 中 SRGAN 生成器权重执行 4x 超分放大
+├── Task3/                              # 光学显微方向：扫描结构光超分辨率 (2D-SIM, 9帧 -> 2x 突破衍射极限)
+│   ├── sim_physics.py                  # 圆孔衍射 OTF、9 帧条纹物理正演、Gustafsson 频域维纳重建与 TIFF 栈加载
+│   ├── 1_Wiener_SIM_Baseline.py        # 传统频域解调 Wiener-SIM 重建基线（支持 --demo 内置仿真标本自检）
+│   ├── 2_DFCAN_SIM_Training.py         # 傅里叶通道注意力网络 DFCAN-SIM 训练、三方对比与自动入库
+│   └── 3_DFCAN_SIM_Testing.py          # 加载 model/ 中 SIM 权重对 9 帧条纹栈独立推理
 ├── db/                                 # SQLite3 实验记录与指标追踪模块
-│   ├── experiment_db.py                # 建表 (runs / metrics)、自动入库接口与 SQL 联表统计示例
-│   └── experiments.db                  # 本地实验记录数据库文件
+│   ├── experiment_db.py                # 自然图像实验表 (runs / metrics) 接口与查询
+│   ├── experiments.db                  # Task2 自然图像实验数据库
+│   ├── sim_experiment_db.py            # SIM 显微实验表 (sim_runs / sim_metrics) 独立接口
+│   └── sim_experiments.db              # Task3 SIM 独立实验数据库
 ├── datasets/                           # 标准数据集目录（图片已通过 .gitignore 忽略）
-│   ├── train/                          # 训练集高清图（如 DIV2K / T91）
-│   └── val/                            # 独立验证/测试集高清图（如 Set5 / Set14）
+│   ├── train/                          # Task2 自然图像训练集（如 DIV2K / T91）
+│   ├── val/                            # Task2 自然图像验证集（如 Set5 / Set14）
+│   └── sim/                            # Task3 独立结构光显微数据集（如 BioSR）
+│       ├── train/                      # SIM 训练集 (raw/ 放 9 帧原始 TIFF 栈，gt/ 放 2x 真值图)
+│       └── val/                        # SIM 独立测试集 (raw/ 与 gt/)
 ├── input/                              # Task1 传统图像处理示例输入图
 ├── model/                              # 已训练保存的最佳模型权重 (.pth)
 │   ├── simple_srcnn_best.pth

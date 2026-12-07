@@ -55,10 +55,11 @@ def main():
     input_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # 2. 自动扫描 model/ 文件夹下的 DnCNN 权重文件（优先匹配含 dncnn 的文件名）
+    # 2. 自动扫描 model/ 文件夹下的 DnCNN 权重文件（优先匹配含 dncnn，按修改时间选最新版）
     all_models = sorted(
-        p for p in model_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in {".pth", ".pt"}
+        (p for p in model_dir.iterdir() if p.is_file() and p.suffix.lower() in {".pth", ".pt"}),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
     )
     dncnn_models = [p for p in all_models if "dncnn" in p.stem.lower()]
     model_files = dncnn_models or all_models

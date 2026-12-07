@@ -4,6 +4,7 @@
 # 2. 三段式无池化架构（17层）：输入层(Conv+ReLU) -> 15层(Conv+BN+ReLU) -> 输出层(Conv)
 # 3. 训练与评估：自动读取 input/ 全部图片，动态裁剪 64x64 图块并添加 sigma=25 高斯白噪声，用 PSNR/SSIM 评估
 
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 import random
@@ -198,7 +199,10 @@ def main():
     num_epochs = 100
     loss_history = []
     best_loss = float("inf")
-    ckpt_path = output_dir / "dncnn_best.pth"
+    model_dir = project_root / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ckpt_path = model_dir / f"dncnn_best_{run_tag}.pth"
 
     pbar = tqdm(range(num_epochs), desc="Training DnCNN", unit="epoch")
     for epoch in pbar:

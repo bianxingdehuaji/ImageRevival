@@ -4,6 +4,7 @@
 # 2. 编写自定义 Dataset (动态裁剪 64x64 训练图块、随机旋转与翻转数据增强) 与 DataLoader
 # 3. 基于 input/input.png 跑通 SimpleSRCNN 的完整训练与评估闭环，并保存模型与可视化结果至 output/Task2/
 
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 import random
@@ -209,7 +210,10 @@ def main():
     num_epochs = 80
     loss_history = []
     best_loss = float("inf")
-    ckpt_path = output_dir / "simple_srcnn_best.pth"
+    model_dir = project_root / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ckpt_path = model_dir / f"simple_srcnn_best_{run_tag}.pth"
 
     pbar = tqdm(range(num_epochs), desc="Training", unit="epoch")
     for epoch in pbar:

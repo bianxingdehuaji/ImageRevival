@@ -5,6 +5,7 @@
 # 3. 复合损失函数: 像素 MSE 内容损失 + 冻结 VGG19 感知损失 (Perceptual Loss) + 对抗损失 (Adversarial Loss)
 # 4. 两阶段训练: 先用 MSE 预热生成器 (SRResNet)，再引入判别器与 VGG 感知损失进行对抗微调 (SRGAN)
 
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 import random
@@ -320,7 +321,10 @@ def main():
     g_loss_history = []
     d_loss_history = []
     best_g_loss = float("inf")
-    ckpt_path = output_dir / "srgan_generator_best.pth"
+    model_dir = project_root / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ckpt_path = model_dir / f"srgan_generator_best_{run_tag}.pth"
 
     pbar_gan = tqdm(range(gan_epochs), desc="Phase 2 (SRGAN Adversarial)", unit="epoch")
     for _ in pbar_gan:
