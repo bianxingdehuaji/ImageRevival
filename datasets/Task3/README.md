@@ -1,6 +1,6 @@
 # Task3 SIM 训练与测试数据来源声明（BioSR）
 
-本目录（`datasets/sim/`）下用于结构光显微超分辨率（SIM）算法训练与验证的实拍显微图像素材均来源于公开学术数据集 **BioSR**。
+本目录（`datasets/Task3/`）下用于结构光显微超分辨率（SIM）算法训练与验证的实拍显微图像素材均来源于公开学术数据集 **BioSR**，供 `Task3/` 内所有算法（`DFCAN-SIM`、`DL-sLSSIM` 等）共用。
 
 ---
 
@@ -20,7 +20,7 @@
 
 ## 2. 本项目选用的子集与划分说明
 
-结合实验室显微方向（关注微观线条与微孔类亚衍射高频特征），本项目当前选用了 BioSR 中的 2 个代表性子集，并通过 [Task3/prepare_biosr.py](../../Task3/prepare_biosr.py) 将原始 `.mrc` 无损转换为 16-bit TIFF：
+结合实验室显微方向（关注微观线条与微孔类亚衍射高频特征），本项目当前选用了 BioSR 中的 2 个代表性子集，并通过 [Task3/DFCAN_SIM/prepare_biosr.py](../../Task3/DFCAN_SIM/prepare_biosr.py) 将原始 `.mrc` 无损转换为 16-bit TIFF：
 
 | 子集类别 | 几何结构特征 | 独立细胞总数 | 训练集 (`train/`) | 独立验证集 (`val/`) |
 | :--- | :--- | :---: | :--- | :--- |
@@ -36,4 +36,4 @@
 ## 3. 版权与分发声明
 
 1. 本数据集仅用于**个人学习、算法复现与非商业学术研究**，严格遵守原作者及 Figshare 平台的开源数据许可协议。
-2. 原始 `.mrc` 与转换后的 `.tif` 图像文件均已通过根目录 `.gitignore` 忽略，**不随本 GitHub 仓库分发**；如需复现，请通过上述官方渠道自行下载并运行 `python Task3/prepare_biosr.py`。
+2. 原始 `.mrc` 与转换后的 `.tif` 图像文件均已通过根目录 `.gitignore` 忽略，**不随本 GitHub 仓库分发**；如需复现，请通过上述官方渠道自行下载并运行 `python Task3/DFCAN_SIM/prepare_biosr.py`。

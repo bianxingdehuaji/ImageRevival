@@ -11,33 +11,38 @@ __pycache__/
 # Generated outputs (images, plots, checkpoints)
 output/
 
-# Datasets (keep empty train/val directory structure via .gitkeep)
+# Datasets (partitioned by Task; keep empty folder skeletons & docs via .gitkeep / README.md)
 datasets/*
-!datasets/train/
-!datasets/val/
-!datasets/sim/
-datasets/train/*
-!datasets/train/.gitkeep
-datasets/val/*
-!datasets/val/.gitkeep
-datasets/sim/*
-!datasets/sim/README.md
-!datasets/sim/train/
-!datasets/sim/val/
-datasets/sim/train/*
-!datasets/sim/train/raw/
-!datasets/sim/train/gt/
-datasets/sim/train/raw/*
-!datasets/sim/train/raw/.gitkeep
-datasets/sim/train/gt/*
-!datasets/sim/train/gt/.gitkeep
-datasets/sim/val/*
-!datasets/sim/val/raw/
-!datasets/sim/val/gt/
-datasets/sim/val/raw/*
-!datasets/sim/val/raw/.gitkeep
-datasets/sim/val/gt/*
-!datasets/sim/val/gt/.gitkeep
+!datasets/Task1/
+!datasets/Task2/
+!datasets/Task3/
+datasets/Task1/*
+!datasets/Task1/.gitkeep
+datasets/Task2/*
+!datasets/Task2/train/
+!datasets/Task2/val/
+datasets/Task2/train/*
+!datasets/Task2/train/.gitkeep
+datasets/Task2/val/*
+!datasets/Task2/val/.gitkeep
+datasets/Task3/*
+!datasets/Task3/README.md
+!datasets/Task3/train/
+!datasets/Task3/val/
+datasets/Task3/train/*
+!datasets/Task3/train/raw/
+!datasets/Task3/train/gt/
+datasets/Task3/train/raw/*
+!datasets/Task3/train/raw/.gitkeep
+datasets/Task3/train/gt/*
+!datasets/Task3/train/gt/.gitkeep
+datasets/Task3/val/*
+!datasets/Task3/val/raw/
+!datasets/Task3/val/gt/
+datasets/Task3/val/raw/*
+!datasets/Task3/val/raw/.gitkeep
+datasets/Task3/val/gt/*
+!datasets/Task3/val/gt/.gitkeep
 
 # IDE & OS files
 .vscode/

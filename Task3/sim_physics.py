@@ -251,7 +251,7 @@ def load_raw_sim_stack(path: Path, expected_frames: int = 9) -> np.ndarray:
 
 
 def discover_sim_samples(split_dir: Path) -> list[tuple[Path | None, Path]]:
-    """扫描 datasets/sim/{train,val} 数据集，返回 [(raw_path_or_None, gt_path), ...]。
+    """扫描 datasets/Task3/{train,val} 数据集，返回 [(raw_path_or_None, gt_path), ...]。
 
     支持两种放置方式：
     1) 配对真实 SIM 数据：split_dir/raw/<name>.tif 与 split_dir/gt/<name>.tif 同名配对；

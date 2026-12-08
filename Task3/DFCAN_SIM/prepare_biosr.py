@@ -11,8 +11,8 @@ import numpy as np
 import tifffile
 from tqdm import tqdm
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SIM_ROOT = PROJECT_ROOT / "datasets" / "sim"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SIM_ROOT = PROJECT_ROOT / "datasets" / "Task3"
 
 MRC_MODE_TO_DTYPE = {
     0: np.int8,
@@ -105,7 +105,7 @@ def main():
         "--categories",
         nargs="+",
         default=["CCPs", "Microtubules"],
-        help="datasets/sim/ 下要转换的 BioSR 类别文件夹名",
+        help="datasets/Task3/ 下要转换的 BioSR 类别文件夹名",
     )
     parser.add_argument(
         "--train-levels",

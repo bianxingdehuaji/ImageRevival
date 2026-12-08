@@ -24,7 +24,7 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
 SCRIPT_PATH = Path(__file__).resolve()
-PROJECT_ROOT = SCRIPT_PATH.parent.parent
+PROJECT_ROOT = SCRIPT_PATH.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -254,8 +254,8 @@ def main():
         torch.backends.cudnn.allow_tf32 = True
     print(f"使用计算设备: {device} | 混合精度 (BF16 AMP): {use_bf16_amp}")
 
-    train_dir = PROJECT_ROOT / "datasets" / "sim" / "train"
-    val_dir = PROJECT_ROOT / "datasets" / "sim" / "val"
+    train_dir = PROJECT_ROOT / "datasets" / "Task3" / "train"
+    val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
     output_dir = PROJECT_ROOT / "output" / "Task3" / SCRIPT_PATH.stem
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -263,11 +263,11 @@ def main():
     val_samples = discover_sim_samples(val_dir)
     if not train_samples:
         raise FileNotFoundError(
-            f"在 SIM 训练集目录 {train_dir} 中未找到数据。请将高清荧光图放入 datasets/sim/train/gt/（及可选配对 raw/）。"
+            f"在 SIM 训练集目录 {train_dir} 中未找到数据。请将高清荧光图放入 datasets/Task3/train/gt/（及可选配对 raw/）。"
         )
     if not val_samples:
         raise FileNotFoundError(
-            f"在 SIM 测试集目录 {val_dir} 中未找到数据。请将图像放入 datasets/sim/val/gt/（及可选配对 raw/）。"
+            f"在 SIM 测试集目录 {val_dir} 中未找到数据。请将图像放入 datasets/Task3/val/gt/（及可选配对 raw/）。"
         )
 
     paired_count = sum(1 for raw_p, _ in train_samples if raw_p is not None)

@@ -18,14 +18,15 @@
 - [x] **阶段三：图像复原两大经典范式实战（核心代表模型已完成）**
   - [x] **路线 A（确定性高保真 CNN）**：复现 `SimpleSRCNN`（2× 超分）、**17 层残差去噪网络 `DnCNN`** 与 **通道注意力超分网络 `RCAN`**（RIR 残差中残差 + `CALayer`）
   - [x] **路线 B（视觉感知对抗生成 GAN）**：复现 **`SRResNet → SRGAN`**（残差主干 + 两次 `PixelShuffle` 4× 亚像素上采样 + 冻结 `VGG19` 感知损失 + 判别器对抗博弈）
-  - [x] **工程化升级**：标准数据集 `datasets/train` 与 `datasets/val` 分离、有界 `LRU` 缓存防内存溢出、引入 **SQLite3 实验数据库**（`db/experiments.db`）自动追踪每次训练超参数与评测指标
+  - [x] **工程化升级**：数据集按任务分区（`datasets/Task1`、`datasets/Task2/{train,val}`、`datasets/Task3/{train,val}`）、有界 `LRU` 缓存防内存溢出、引入 **SQLite3 实验数据库**（`db/experiments.db`）自动追踪每次训练超参数与评测指标
   - [ ] 进阶 CNN 结构补充：`U-Net`（多尺度编解码跳连）
   - [ ] 进阶盲超分补充：`ESRGAN` / `Real-ESRGAN`（移除 BN + RRDB 密集残差块）
 - [x] **阶段三扩展（Task3）：光学显微计算成像 —— 扫描结构光超分辨率（SIM）**
   - [x] 建立圆孔衍射极限 OTF 与 3 方向 × 3 相位（9 帧）正弦条纹照明 + 泊松-高斯噪声物理正演模型（`Task3/sim_physics.py`）
   - [x] 实现经典 **Gustafsson 频域相位解调 + 亚像素频移 + 广义维纳滤波（Wiener-SIM）** 2× 突破衍射极限重建基线
   - [x] 实现深度学习 **傅里叶通道注意力网络 `DFCAN-SIM`**（9 帧多通道融合 + 2D FFT 频谱通道注意力 `FCALayer` + 空频联合损失）
-  - [x] 建立独立 SIM 数据集目录（`datasets/sim/{train,val}/{raw,gt}`）与独立 SIM 实验数据库（`db/sim_experiments.db`）
+  - [x] 复现 **`DL-sLSSIM`（Optics Express 2026）** RCAN 算法 MVP（9 帧结构光 + 1 通道共聚焦 PSF 输入、`scale=1` 同尺寸重建 + `L1 Loss`）
+  - [x] 建立独立 SIM 数据集目录（`datasets/Task3/{train,val}/{raw,gt}`，Task3 内多算法共用）与独立 SIM 实验数据库（`db/sim_experiments.db`）
 - [ ] **阶段四：现代前沿架构与工业级开源框架（规划中）**
   - [ ] Transformer 局部窗口自注意力复原架构（`SwinIR` / `Restormer`）
   - [ ] 熟悉 `BasicSR` 框架配置与标准基准集（DIV2K + Set5 / Set14 / Urban100）全量评测
@@ -51,30 +52,40 @@ ImageRevival/
 │   └── GAN/                            # 路线 B：视觉逼真度对抗生成 GAN
 │       ├── 4-2-1(SRGAN_Training).py    # 4x SRGAN 两阶段训练 (SRResNet 预热 + VGG19 感知/对抗微调)
 │       └── 4-2-2(SRGAN_Testing).py     # 加载 model/ 中 SRGAN 生成器权重执行 4x 超分放大
-├── Task3/                              # 光学显微方向：扫描结构光超分辨率 (2D-SIM, 9帧 -> 2x 突破衍射极限)
-│   ├── sim_physics.py                  # 圆孔衍射 OTF、9 帧条纹物理正演、Gustafsson 频域维纳重建与 TIFF 栈加载
-│   ├── 1_Wiener_SIM_Baseline.py        # 传统频域解调 Wiener-SIM 重建基线（支持 --demo 内置仿真标本自检）
-│   ├── 2_DFCAN_SIM_Training.py         # 傅里叶通道注意力网络 DFCAN-SIM 训练、三方对比与自动入库
-│   ├── 3_DFCAN_SIM_Testing.py          # 加载 model/ 中最新 SIM 权重对 9 帧条纹栈独立推理
-│   └── prepare_biosr.py                # BioSR (.mrc) 归类、16-bit 无损 TIFF 转换与 train/val 划分
+├── Task3/                              # 光学显微方向：扫描结构光超分辨率 (SIM, 共用 datasets/Task3/)
+│   ├── sim_physics.py                  # 共享模块：圆孔衍射 OTF、9 帧条纹物理正演、Wiener 重建与 TIFF 栈加载
+│   ├── DFCAN_SIM/                      # 路线 A：Wiener-SIM 基线与傅里叶通道注意力网络 DFCAN-SIM (2x)
+│   │   ├── 1_Wiener_SIM_Baseline.py    # 传统频域解调 Wiener-SIM 重建基线（支持 --demo 仿真自检）
+│   │   ├── 2_DFCAN_SIM_Training.py     # DFCAN-SIM 训练、三方对比与自动入库
+│   │   ├── 3_DFCAN_SIM_Testing.py      # 自动加载 model/ 中最新 SIM 权重对 9 帧条纹栈独立推理
+│   │   └── prepare_biosr.py            # BioSR (.mrc) 归类、16-bit 无损 TIFF 转换与 train/val 划分
+│   └── DL_sLSSIM/                      # 路线 B：DL-sLSSIM (Optics Express 2026) RCAN 复现 MVP (scale=1)
+│       ├── slssim_model.py             # 10 通道 (9 帧 + PSF) scale=1 RCAN 网络与最新权重发现
+│       ├── slssim_physics.py           # 高斯共聚焦 PSF 生成、视场尺寸对齐与散射结构光前向仿真
+│       ├── 1_DL_sLSSIM_Training.py     # DL-sLSSIM RCAN 训练 (L1 Loss, BF16 AMP) 与验证入库
+│       └── 2_DL_sLSSIM_Testing.py      # 自动加载 model/ 最新 slssim_rcan_*.pth 独立推理与对比图输出
 ├── db/                                 # SQLite3 实验记录与指标追踪模块
 │   ├── experiment_db.py                # 自然图像实验表 (runs / metrics) 接口与查询
 │   ├── experiments.db                  # Task2 自然图像实验数据库
 │   ├── sim_experiment_db.py            # SIM 显微实验表 (sim_runs / sim_metrics) 独立接口
 │   └── sim_experiments.db              # Task3 SIM 独立实验数据库
-├── datasets/                           # 标准数据集目录（图片已通过 .gitignore 忽略）
-│   ├── train/                          # Task2 自然图像训练集（如 DIV2K / T91）
-│   ├── val/                            # Task2 自然图像验证集（如 Set5 / Set14）
-│   └── sim/                            # Task3 独立结构光显微数据集（如 BioSR）
-│       ├── train/                      # SIM 训练集 (raw/ 放 9 帧原始 TIFF 栈，gt/ 放 2x 真值图)
+├── datasets/                           # 按 Task 分区管理的标准数据集目录（图片已通过 .gitignore 忽略）
+│   ├── Task1/                          # Task1 传统图像处理示例输入图（原根目录 input/ 已迁入）
+│   ├── Task2/                          # Task2 自然图像超分/去噪数据集
+│   │   ├── train/                      # 训练集（如 DIV2K / T91）
+│   │   └── val/                        # 独立验证集（如 Set5 / Set14）
+│   └── Task3/                          # Task3 结构光显微数据集（BioSR，Task3 内多算法共用）
+│       ├── README.md                   # BioSR 来源与划分声明
+│       ├── train/                      # SIM 训练集 (raw/ 放 9 帧原始 TIFF 栈，gt/ 放真值图)
 │       └── val/                        # SIM 独立测试集 (raw/ 与 gt/)
-├── input/                              # Task1 传统图像处理示例输入图
 ├── model/                              # 统一存放各次训练的最佳模型权重 (按时间戳版本化保存，推理自动加载最新版)
 │   ├── simple_srcnn_best.pth
 │   ├── dncnn_best.pth
 │   ├── srgan_generator_best.pth
-│   └── sim_dfcan_best_20261207_201949.pth
-├── output/                             # 运行生成的复原图、对比图与 Loss 曲线（已忽略）
+│   ├── sim_dfcan_best_20261207_201949.pth
+│   └── slssim_rcan_20261208_094224.pth
+├── output/                             # 运行生成的对比图与 Loss 曲线（已忽略）
+├── AGENTS.md                           # Agent 接管文件管理与工程规范
 ├── Venv_Check.py                       # Python / OpenCV / PyTorch / CUDA 一键环境自检脚本
 └── requirements.txt                    # Python 依赖包列表
 ```
@@ -110,10 +121,12 @@ python Venv_Check.py
 ```
 
 ### 2. 数据准备
-- **阶段一脚本（`Task1/`）**：读取 `input/` 下的示例图像。
+- **阶段一脚本（`Task1/`）**：读取 `datasets/Task1/` 下的示例图像。
 - **阶段二/三脚本（`Task2/`）**：
-  - 将训练集高清原图（如 DIV2K / T91）放入 `datasets/train/`；
-  - 将独立测试集高清原图（如 Set5 / Set14）放入 `datasets/val/`。
+  - 将训练集高清原图（如 DIV2K / T91）放入 `datasets/Task2/train/`；
+  - 将独立测试集高清原图（如 Set5 / Set14）放入 `datasets/Task2/val/`。
+- **阶段三扩展脚本（`Task3/`）**：
+  - 共用 `datasets/Task3/{train,val}/{raw,gt}`（详见 [datasets/Task3/README.md](datasets/Task3/README.md)）。
 
 ### 3. 训练、推理与实验查询
 
@@ -132,11 +145,13 @@ python "Task2/CNN/3-2-3(SrCNN_Testing).py"
 python "Task2/CNN/3-2-5(DnCNN_Testing).py"
 python "Task2/GAN/4-2-2(SRGAN_Testing).py"
 
-# 4) Task3 结构光显微超分辨率 (SIM)
-python Task3/prepare_biosr.py                 # 将 BioSR .mrc 转换为 16-bit TIFF 并划分 train/val
-python Task3/1_Wiener_SIM_Baseline.py --demo  # 传统频域 Wiener-SIM 仿真自检
-python Task3/2_DFCAN_SIM_Training.py          # DFCAN-SIM 训练 (BF16 AMP) 与 BioSR 独立验证
-python Task3/3_DFCAN_SIM_Testing.py           # 自动加载 model/ 最新 SIM 权重独立推理
+# 4) Task3 结构光显微超分辨率 (SIM, 共用 datasets/Task3/)
+python Task3/DFCAN_SIM/prepare_biosr.py                 # 将 BioSR .mrc 转换为 16-bit TIFF 并划分 train/val
+python Task3/DFCAN_SIM/1_Wiener_SIM_Baseline.py --demo  # 传统频域 Wiener-SIM 仿真自检
+python Task3/DFCAN_SIM/2_DFCAN_SIM_Training.py          # DFCAN-SIM 训练 (BF16 AMP) 与独立验证
+python Task3/DFCAN_SIM/3_DFCAN_SIM_Testing.py           # 自动加载 model/ 最新 SIM 权重独立推理
+python Task3/DL_sLSSIM/1_DL_sLSSIM_Training.py          # DL-sLSSIM (RCAN, scale=1, L1 Loss) 训练与验证
+python Task3/DL_sLSSIM/2_DL_sLSSIM_Testing.py           # 自动加载 model/ 最新 slssim_rcan 权重独立推理
 
 # 5) 查看 SQLite 实验记录排行榜与统计结果
 python db/experiment_db.py

@@ -214,8 +214,8 @@ def main():
 
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent.parent
-    train_dir = project_root / "datasets" / "train"
-    val_dir = project_root / "datasets" / "val"
+    train_dir = project_root / "datasets" / "Task2" / "train"
+    val_dir = project_root / "datasets" / "Task2" / "val"
     output_dir = project_root / "output" / "Task2" / script_path.stem
     train_dir.mkdir(parents=True, exist_ok=True)
     val_dir.mkdir(parents=True, exist_ok=True)

@@ -8,14 +8,14 @@ import numpy as np
 from skimage.metrics import peak_signal_noise_ratio as psnr
 from skimage.metrics import structural_similarity as ssim
 
-# 1. 定位项目根目录下的 input 与 output 文件夹
+# 1. 定位项目根目录下的 datasets/Task1 与 output/Task1 文件夹
 # __file__ 为当前脚本路径；.parent 是 Task1/，.parent.parent 是项目根目录 ImageRevival/
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-INPUT_DIR = PROJECT_ROOT / "input"
+INPUT_DIR = PROJECT_ROOT / "datasets" / "Task1"
 OUTPUT_DIR = PROJECT_ROOT / "output" / "Task1"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# 自动扫描 input 文件夹下第一张支持的图片
+# 自动扫描 datasets/Task1 文件夹下第一张支持的图片
 SUPPORTED_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 image_files = sorted(
     p for p in INPUT_DIR.iterdir()

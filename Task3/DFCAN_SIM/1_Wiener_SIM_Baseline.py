@@ -14,7 +14,7 @@ from skimage.metrics import peak_signal_noise_ratio as psnr
 from skimage.metrics import structural_similarity as ssim
 
 SCRIPT_PATH = Path(__file__).resolve()
-PROJECT_ROOT = SCRIPT_PATH.parent.parent
+PROJECT_ROOT = SCRIPT_PATH.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -95,7 +95,7 @@ def main():
     parser.add_argument("--demo", action="store_true", help="使用内置亚衍射微管仿真标本运行算法闭环验证")
     args = parser.parse_args()
 
-    val_dir = PROJECT_ROOT / "datasets" / "sim" / "val"
+    val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
     output_dir = PROJECT_ROOT / "output" / "Task3" / SCRIPT_PATH.stem
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -110,7 +110,7 @@ def main():
     samples = discover_sim_samples(val_dir)
     if not samples:
         raise FileNotFoundError(
-            f"在 {val_dir} 中未找到 SIM 测试数据。请将图像放入 datasets/sim/val/gt/（及可选 raw/），"
+            f"在 {val_dir} 中未找到 SIM 测试数据。请将图像放入 datasets/Task3/val/gt/（及可选 raw/），"
             "或添加 --demo 参数运行内置物理仿真验证。"
         )
 

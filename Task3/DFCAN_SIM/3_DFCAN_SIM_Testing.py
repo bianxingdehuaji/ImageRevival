@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 
 SCRIPT_PATH = Path(__file__).resolve()
-PROJECT_ROOT = SCRIPT_PATH.parent.parent
+PROJECT_ROOT = SCRIPT_PATH.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -107,7 +107,7 @@ def main():
     print(f"使用计算设备: {device}")
 
     model_dir = PROJECT_ROOT / "model"
-    val_dir = PROJECT_ROOT / "datasets" / "sim" / "val"
+    val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
     raw_dir = val_dir / "raw"
     output_dir = PROJECT_ROOT / "output" / "Task3" / SCRIPT_PATH.stem
     model_dir.mkdir(parents=True, exist_ok=True)
