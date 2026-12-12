@@ -256,7 +256,7 @@ def main():
 
     train_dir = PROJECT_ROOT / "datasets" / "Task3" / "train"
     val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
-    output_dir = PROJECT_ROOT / "output" / "Task3" / SCRIPT_PATH.stem
+    output_dir = PROJECT_ROOT / "output" / "Task3" / "DFCAN_SIM" / SCRIPT_PATH.stem
     output_dir.mkdir(parents=True, exist_ok=True)
 
     train_samples = discover_sim_samples(train_dir)
@@ -298,7 +298,7 @@ def main():
     num_epochs = 60
     loss_history = []
     best_loss = float("inf")
-    model_dir = PROJECT_ROOT / "model"
+    model_dir = PROJECT_ROOT / "model" / "Task3" / "DFCAN_SIM"
     model_dir.mkdir(parents=True, exist_ok=True)
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     ckpt_path = model_dir / f"sim_dfcan_best_{run_tag}.pth"

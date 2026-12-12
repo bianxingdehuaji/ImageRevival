@@ -84,7 +84,7 @@ def main():
     # 1. 定位根目录下的 model/、datasets/val/ 与 output/Task2/<当前脚本名>/
     script_path = Path(__file__).resolve()
     project_root = script_path.parent.parent.parent
-    model_dir = project_root / "model"
+    model_dir = project_root / "model" / "Task2" / "SRGAN"
     input_dir = project_root / "datasets" / "Task2" / "val"
     output_dir = project_root / "output" / "Task2" / script_path.stem
     model_dir.mkdir(parents=True, exist_ok=True)

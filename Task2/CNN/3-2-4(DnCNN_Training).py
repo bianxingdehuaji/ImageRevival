@@ -199,7 +199,7 @@ def main():
     num_epochs = 100
     loss_history = []
     best_loss = float("inf")
-    model_dir = project_root / "model"
+    model_dir = project_root / "model" / "Task2" / "DnCNN"
     model_dir.mkdir(parents=True, exist_ok=True)
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     ckpt_path = model_dir / f"dncnn_best_{run_tag}.pth"

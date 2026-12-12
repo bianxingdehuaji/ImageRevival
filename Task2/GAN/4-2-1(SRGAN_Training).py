@@ -321,7 +321,7 @@ def main():
     g_loss_history = []
     d_loss_history = []
     best_g_loss = float("inf")
-    model_dir = project_root / "model"
+    model_dir = project_root / "model" / "Task2" / "SRGAN"
     model_dir.mkdir(parents=True, exist_ok=True)
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     ckpt_path = model_dir / f"srgan_generator_best_{run_tag}.pth"

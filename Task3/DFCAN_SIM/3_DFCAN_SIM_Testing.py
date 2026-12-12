@@ -106,10 +106,10 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"使用计算设备: {device}")
 
-    model_dir = PROJECT_ROOT / "model"
+    model_dir = PROJECT_ROOT / "model" / "Task3" / "DFCAN_SIM"
     val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
     raw_dir = val_dir / "raw"
-    output_dir = PROJECT_ROOT / "output" / "Task3" / SCRIPT_PATH.stem
+    output_dir = PROJECT_ROOT / "output" / "Task3" / "DFCAN_SIM" / SCRIPT_PATH.stem
     model_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -121,7 +121,7 @@ def main():
     )
     if not sim_models:
         raise FileNotFoundError(
-            f"在 {model_dir} 中未找到 SIM 模型权重（请先训练并将 sim_dfcan_best.pth 放入 model/）。"
+            f"在 {model_dir} 中未找到 SIM 模型权重（请先训练并将权重放入 model/Task3/DFCAN_SIM/）。"
         )
     model_path = sim_models[0]
     print(f"正在加载 DFCAN-SIM 模型权重: {model_path.name}")

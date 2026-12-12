@@ -268,7 +268,7 @@ def main():
     num_epochs = 80
     loss_history = []
     best_loss = float("inf")
-    model_dir = project_root / "model"
+    model_dir = project_root / "model" / "Task2" / "RCAN"
     model_dir.mkdir(parents=True, exist_ok=True)
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     ckpt_path = model_dir / f"rcan_best_{run_tag}.pth"

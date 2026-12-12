@@ -96,7 +96,7 @@ def main():
     args = parser.parse_args()
 
     val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
-    output_dir = PROJECT_ROOT / "output" / "Task3" / SCRIPT_PATH.stem
+    output_dir = PROJECT_ROOT / "output" / "Task3" / "DFCAN_SIM" / SCRIPT_PATH.stem
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if args.demo:

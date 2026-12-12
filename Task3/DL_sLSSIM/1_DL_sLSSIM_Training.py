@@ -5,7 +5,7 @@
 # 1. 与 Task3/DFCAN_SIM 共用 datasets/Task3/{train,val}/{raw,gt} 数据集；
 #    当 raw 与 gt 空间尺寸不一致时，按视场比例裁剪并将 9 帧双三次插值对齐至 patch 尺寸，保持网络 scale=1 输出。
 # 2. 网络输入 [B, 10, H, W] (9 帧结构光 + 1 通道高斯共聚焦 PSF)，骨干为 RCAN，损失函数为 L1 Loss。
-# 3. 权重统一保存至根目录 model/slssim_rcan_YYYYMMDD_HHMMSS.pth，实验指标写入 db/sim_experiments.db。
+# 3. 权重统一保存至 model/Task3/DL_sLSSIM/slssim_rcan_YYYYMMDD_HHMMSS.pth，实验指标写入 db/sim_experiments.db。
 # 4. 输出目录严格遵守 output/README.md 规范：仅保存训练曲线与对比图，不保存散装预测图或原始图像栈。
 
 import argparse
@@ -212,7 +212,7 @@ def main() -> None:
 
     train_dir = PROJECT_ROOT / "datasets" / "Task3" / "train"
     val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
-    model_dir = PROJECT_ROOT / "model"
+    model_dir = PROJECT_ROOT / "model" / "Task3" / "DL_sLSSIM"
     # 遵循 output/README.md：仅保存 loss 曲线与验证对比图
     output_dir = PROJECT_ROOT / "output" / "Task3" / "DL_sLSSIM" / SCRIPT_PATH.stem
     model_dir.mkdir(parents=True, exist_ok=True)

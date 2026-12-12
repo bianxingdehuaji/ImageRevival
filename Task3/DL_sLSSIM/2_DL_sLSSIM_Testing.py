@@ -1,5 +1,5 @@
 # Task3 - DL-sLSSIM - 2: DL-sLSSIM (RCAN, scale=1) 独立推理与验证脚本
-# 自动加载根目录 model/ 下最新的 slssim_rcan_*.pth 权重，
+# 自动加载 model/Task3/DL_sLSSIM/ 下最新的 slssim_rcan_*.pth 权重，
 # 对共用数据集 datasets/Task3/val/ 进行 scale=1 超分辨率重建。
 # 输出目录严格遵守 output/README.md 规范：仅保存对比图，不保存单张散装重建图。
 
@@ -80,14 +80,14 @@ def infer_tiled(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Task3 DL-sLSSIM (RCAN, scale=1) 独立推理脚本")
-    parser.add_argument("--ckpt", type=str, default="", help="指定权重路径（默认自动加载 model/ 下最新 slssim_rcan_*.pth）")
+    parser.add_argument("--ckpt", type=str, default="", help="指定权重路径（默认自动加载 model/Task3/DL_sLSSIM/ 下最新 slssim_rcan_*.pth）")
     parser.add_argument("--max-samples", type=int, default=8, help="最多推理并输出对比图的样本数 (默认 8)")
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    model_dir = PROJECT_ROOT / "model"
+    model_dir = PROJECT_ROOT / "model" / "Task3" / "DL_sLSSIM"
     val_dir = PROJECT_ROOT / "datasets" / "Task3" / "val"
     # 遵循 output/README.md：仅保存对比图
     output_dir = PROJECT_ROOT / "output" / "Task3" / "DL_sLSSIM" / SCRIPT_PATH.stem

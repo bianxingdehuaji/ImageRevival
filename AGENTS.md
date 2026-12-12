@@ -32,7 +32,9 @@ ImageRevival/
 │   ├── Task1/                # Task1 输入图像（原根目录 input/ 已迁入此处）
 │   ├── Task2/                # Task2 自然图像数据集（train/ 与 val/）
 │   └── Task3/                # Task3 显微 SIM 共用数据集（train/{raw,gt} 与 val/{raw,gt}）
-├── model/                    # 所有训练模型权重的唯一集中存放目录
+├── model/                    # 按 Task-模型分类集中存放所有训练权重
+│   ├── Task2/                # SRCNN/、DnCNN/、RCAN/、SRGAN/
+│   └── Task3/                # DFCAN_SIM/、DL_sLSSIM/
 ├── output/                   # 运行输出目录（仅存对比图与训练曲线，Git 全量忽略）
 │   └── README.md             # 输出体积控制声明
 └── db/                       # SQLite3 实验记录模块与数据库
@@ -64,10 +66,10 @@ ImageRevival/
 
 ## 4. 模型权重管理规范 (`model/`)
 
-1. **集中存放**：所有模型权重统一保存至根目录 `model/`，禁止分散到 `output/` 或 `Task*/` 中。
+1. **按 Task-模型分类集中存放**：所有模型权重统一保存至 `model/Task<N>/<ModelName>/`（如 `model/Task2/SRCNN/`、`model/Task3/DFCAN_SIM/`、`model/Task3/DL_sLSSIM/`），禁止平铺在 `model/` 根目录或分散到 `output/`、`Task*/` 中。
 2. **防覆盖时间戳命名**：新训练权重必须采用 `<algorithm_tag>_YYYYMMDD_HHMMSS.pth` 命名（如 `sim_dfcan_best_20261207_201949.pth`、`slssim_rcan_20261208_094224.pth`），确保多次实验权重不互相覆盖。
 3. **自描述 Checkpoint 格式**：新模型保存权重时优先使用 `dict` 封装 `model_state_dict` 及关键超参数（如 `features`、`num_groups`、`scale`、`psf_sigma`、`best_loss`），避免推理脚本硬编码网络结构参数。
-4. **自动加载最新权重**：所有推理/测试脚本默认按文件修改时间（`mtime` 降序）自动加载 `model/` 下对应前缀的最新权重，同时提供 `--ckpt` 参数允许手动指定历史版本。
+4. **自动加载最新权重**：所有推理/测试脚本默认按文件修改时间（`mtime` 降序）自动加载 `model/Task<N>/<ModelName>/` 下对应前缀的最新权重，同时提供 `--ckpt` 参数允许手动指定历史版本。
 
 ---
 
@@ -107,7 +109,7 @@ ImageRevival/
 在完成任意代码修改或新增实验前，Agent 必须逐项确认：
 - [ ] 新脚本是否通过 `Path(__file__).resolve()` 动态定位 `PROJECT_ROOT`？
 - [ ] 数据读取路径是否严格指向 `datasets/TaskN/`？
-- [ ] 权重是否带时间戳保存在根目录 `model/`，且推理脚本能自动加载最新权重？
+- [ ] 权重是否带时间戳保存在 `model/Task<N>/<ModelName>/`，且推理脚本能自动加载最新权重？
 - [ ] `output/` 是否仅产出对比图与 loss 曲线，未产生散装大图？
 - [ ] 是否已通过 `.venv\Scripts\python.exe -m py_compile` 检查语法，并运行最小闭环冒烟测试？
 - [ ] 若改动了目录结构，是否已同步更新 `.gitignore`、`README.md` 与 `AGENTS.md`？
