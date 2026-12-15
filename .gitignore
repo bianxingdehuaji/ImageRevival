@@ -11,11 +11,16 @@ __pycache__/
 # Generated outputs (images, plots, checkpoints)
 output/
 
+# Local literature / papers
+Article/
+Articles/
+
 # Datasets (partitioned by Task; keep empty folder skeletons & docs via .gitkeep / README.md)
 datasets/*
 !datasets/Task1/
 !datasets/Task2/
 !datasets/Task3/
+!datasets/Task4/
 datasets/Task1/*
 !datasets/Task1/.gitkeep
 datasets/Task2/*
@@ -43,6 +48,24 @@ datasets/Task3/val/raw/*
 !datasets/Task3/val/raw/.gitkeep
 datasets/Task3/val/gt/*
 !datasets/Task3/val/gt/.gitkeep
+datasets/Task4/*
+!datasets/Task4/README.md
+!datasets/Task4/train/
+!datasets/Task4/val/
+datasets/Task4/train/*
+!datasets/Task4/train/raw/
+!datasets/Task4/train/gt/
+datasets/Task4/train/raw/*
+!datasets/Task4/train/raw/.gitkeep
+datasets/Task4/train/gt/*
+!datasets/Task4/train/gt/.gitkeep
+datasets/Task4/val/*
+!datasets/Task4/val/raw/
+!datasets/Task4/val/gt/
+datasets/Task4/val/raw/*
+!datasets/Task4/val/raw/.gitkeep
+datasets/Task4/val/gt/*
+!datasets/Task4/val/gt/.gitkeep
 
 # IDE & OS files
 .vscode/
