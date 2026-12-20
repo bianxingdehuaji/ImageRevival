@@ -387,6 +387,7 @@ def main() -> None:
             )
 
             if idx < args.max_val_plots:
+                vmax_full = max(0.30, min(1.0, float(np.percentile(gt, 99.9)) * 1.15))
                 fig, axes = plt.subplots(1, 4, figsize=(16, 4.2))
                 panels = [
                     ("Raw SIM Frame #1", raw_aligned[0]),
@@ -394,8 +395,8 @@ def main() -> None:
                     (f"DL-sLSSIM (RCAN, 1x)\nPSNR: {m_psnr:.2f} dB | SSIM: {m_ssim:.4f}", pred),
                     ("Ground Truth (High-NA)", gt),
                 ]
-                for ax_i, (title, img) in zip(axes, panels):
-                    ax_i.imshow(img, cmap="inferno", vmin=0.0, vmax=1.0)
+                for p_idx, (ax_i, (title, img)) in enumerate(zip(axes, panels)):
+                    ax_i.imshow(img, cmap="inferno", vmin=0.0, vmax=(1.0 if p_idx == 0 else vmax_full))
                     ax_i.set_title(title, fontsize=10)
                     ax_i.axis("off")
                 fig.tight_layout()

@@ -11,6 +11,10 @@ __pycache__/
 # Generated outputs (images, plots, checkpoints)
 output/
 
+# Versioned research notes only. Generated artifacts stay outside log/.
+/log/*
+!/log/*.md
+
 # Local literature / papers
 Article/
 Articles/

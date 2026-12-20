@@ -351,6 +351,7 @@ class HessianContinuityLoss(nn.Module):
         k_xy = 0.25 * torch.tensor([[1.0, 0.0, -1.0], [0.0, 0.0, 0.0], [-1.0, 0.0, 1.0]], dtype=torch.float32)
         kernels = torch.stack([k_xx, k_yy, k_xy], dim=0).unsqueeze(1)  # [3, 1, 3, 3]
         self.register_buffer("hess_kernels", kernels)
+        self.directional = False
 
     def forward(self, pred: torch.Tensor, spatial_weight: torch.Tensor | None = None) -> torch.Tensor:
         pred_f = pred.float()
@@ -360,6 +361,20 @@ class HessianContinuityLoss(nn.Module):
         y_yy = derivs[:, 1:2]
         y_xy = derivs[:, 2:3]
         frob = torch.sqrt(y_xx ** 2 + 2.0 * (y_xy ** 2) + y_yy ** 2 + self.eps)
+        if self.directional:
+            # Structure tensor estimates the normal. Penalize curvature along
+            # the tangent, falling back to Frobenius at crossings and flat sites.
+            with torch.no_grad():
+                gx = (padded[:, :, 1:-1, 2:] - padded[:, :, 1:-1, :-2]) / 2
+                gy = (padded[:, :, 2:, 1:-1] - padded[:, :, :-2, 1:-1]) / 2
+                tensor = torch.cat((gx.square(), gy.square(), gx * gy), dim=1)
+                a, b, c = F.avg_pool2d(tensor, 7, 1, 3, count_include_pad=False).chunk(3, 1)
+                gap = torch.hypot(a - b, 2 * c)
+                coherence = (gap / (a + b + 1e-6)).clamp(0, 1)
+                cos2 = (a - b) / gap.clamp_min(1e-12)
+                sin2 = 2 * c / gap.clamp_min(1e-12)
+            tangent = 0.5 * ((1 - cos2) * y_xx + (1 + cos2) * y_yy) - sin2 * y_xy
+            frob = torch.lerp(frob.float(), torch.sqrt(tangent.square() + self.eps), coherence)
         if spatial_weight is not None:
             w = spatial_weight.float().detach()
             return torch.mean(w * frob)
@@ -385,6 +400,37 @@ class BackgroundSparsePositivityLoss(nn.Module):
         bg_gate = (self.tau / (y_pos.detach() + self.tau)) ** 2
         sparse_loss = torch.mean(bg_gate * y_pos)
         return sparse_loss, nonneg_loss
+
+
+def estimate_sim_carriers(raw: np.ndarray, interleaved: bool = False) -> np.ndarray:
+    """Estimate three unsigned carrier axes (kx, ky) in full-frame FFT bins.
+
+    Phase-only correlation between DC and first diffraction orders. Keep the
+    positive-x half plane and reject near-DC responses. Assumes three phases.
+    """
+    from scipy.fft import fft2, ifft2
+
+    if raw.ndim != 3 or raw.shape[0] != 9:
+        raise ValueError("Expected a nine-frame SIM stack")
+    _, h, w = raw.shape
+    groups = raw.astype(np.float32).reshape(3, 3, h, w)
+    if interleaved:
+        groups = groups.swapaxes(0, 1)
+    window = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
+    z = fft2(groups * window)
+    side = z[:, 0] - 0.5 * (z[:, 1] + z[:, 2]) + 0.8660254j * (z[:, 1] - z[:, 2])
+
+    def whiten(t):
+        mag = np.abs(t)
+        return ifft2(t / (mag + np.median(mag, axis=(-2, -1), keepdims=True) + 1e-8))
+
+    score = np.abs(fft2(whiten(z.mean(1)).conj() * whiten(side)))
+    fy, fx = np.fft.fftfreq(h), np.fft.fftfreq(w)
+    score[:, np.hypot(fy[:, None], fx) < 0.03] = 0
+    y, x = np.unravel_index(score.reshape(3, -1).argmax(1), (h, w))
+    vectors = np.rint(np.stack((fx[x] * w, fy[y] * h), axis=1)).astype(int)
+    vectors[vectors[:, 0] < 0] *= -1
+    return vectors
 
 
 class CleanSIMForwardConsistencyLoss(nn.Module):
@@ -438,10 +484,20 @@ class CleanSIMForwardConsistencyLoss(nn.Module):
         self._pattern_cache[key] = patterns
         return patterns
 
-    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    def forward(self, pred: torch.Tensor, target: torch.Tensor,
+                carriers: torch.Tensor | None = None) -> torch.Tensor:
         diff = pred.float() - target.float()  # [B, 1, H, W]
         _, _, h, w = diff.shape
-        patterns = self._get_canonical_patterns(h, w, diff.device)
+        if carriers is None:
+            patterns = self._get_canonical_patterns(h, w, diff.device)
+        else:
+            # Paired synthetic projection, not a fit to measured raw phases.
+            x = torch.arange(w, device=diff.device)
+            y = torch.arange(h, device=diff.device)[:, None]
+            cycles = carriers[:, :, 0, None, None] * x + carriers[:, :, 1, None, None] * y
+            phases = torch.arange(3, device=diff.device)[:, None, None] / 3
+            patterns = 1 + self.modulation * torch.cos(2 * math.pi * (cycles[:, :, None] + phases))
+            patterns = patterns.flatten(1, 2)
         modulated_diff = diff * patterns  # [B, 9, H, W]
         padded = F.pad(modulated_diff, (self.pad_r, self.pad_r, self.pad_r, self.pad_r), mode="replicate")
         proj_diff = F.conv2d(padded, self.psf_kernel_9ch, groups=9)
@@ -463,11 +519,14 @@ class ForwardConfocalConsistencyLoss(nn.Module):
         std = torch.sqrt(torch.var(x, dim=(-2, -1), keepdim=True, unbiased=False) + eps * eps)
         return (x - mean) / std
 
-    def forward(self, pred: torch.Tensor, raw_9ch: torch.Tensor) -> torch.Tensor:
+    def forward(self, pred: torch.Tensor, raw_9ch: torch.Tensor, bg_hat: torch.Tensor | None = None) -> torch.Tensor:
         pred_pos = F.relu(pred.float())
         confocal_obs = raw_9ch[:, :9].float().mean(dim=1, keepdim=True)
         padded = F.pad(pred_pos, (self.pad_r, self.pad_r, self.pad_r, self.pad_r), mode="replicate")
         reblurred = F.conv2d(padded, self.psf_kernel)
+        if bg_hat is not None:
+            # Absolute intensity preserves the DC background, lost under z-normalization.
+            return F.l1_loss(reblurred.float() + bg_hat.float(), confocal_obs)
         return F.l1_loss(self._znorm(reblurred), self._znorm(confocal_obs))
 
 
@@ -542,6 +601,8 @@ class PhysicsInformedSIMLoss(nn.Module):
         inp_10ch: torch.Tensor | None = None,
         prior_scale: float = 1.0,
         spatial_hess_weight: torch.Tensor | None = None,
+        bg_hat: torch.Tensor | None = None,
+        carriers: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, float]]:
         pred_f = pred.float()
         zero = pred_f.new_zeros(())
@@ -588,10 +649,10 @@ class PhysicsInformedSIMLoss(nn.Module):
         if self.lambda_fwd > 0 and p_scale > 0:
             if target is not None:
                 # 监督模式: 采用 Pg-SIM Eq. 9 干净多帧 SIM 正演投影一致性 (零底雾污染、零幅度压暗)
-                loss_fwd = self.clean_sim_fwd_fn(pred_f, target.float())
+                loss_fwd = self.clean_sim_fwd_fn(pred_f, target.float(), carriers)
             elif inp_10ch is not None:
                 # 无 GT 自监督后备模式 (Phase 3B)
-                loss_fwd = self.raw_confocal_fwd_fn(pred_f, inp_10ch)
+                loss_fwd = self.raw_confocal_fwd_fn(pred_f, inp_10ch, bg_hat)
             else:
                 loss_fwd = zero
         else:
@@ -623,11 +684,21 @@ class PhysicsInformedSIMLoss(nn.Module):
         return total, metrics
 
 
+def compute_cv_sparsity_loss(mu_pred: torch.Tensor, log_var: torch.Tensor,
+                             eps: float = 1e-2, max_w: float = 10.0) -> torch.Tensor:
+    """Freeze the confidence weights to penalize intensity only."""
+    signal = F.relu(mu_pred.float())
+    with torch.no_grad():
+        cv = torch.exp(0.5 * log_var.float()) / (signal + eps)
+    return (cv.clamp(0, max_w) * signal).mean()
+
+
 @torch.no_grad()
 def compute_optical_uncertainty_observables(
     inp_10ch: torch.Tensor,
     mu_pred: torch.Tensor,
     psf_kernel: torch.Tensor,
+    bg_hat: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """零参数解析提取 5 通道严格平移不变的局部光学物理可观测量 [B, 5, H, W] (全程 detach 喂入 Uncer. tail)：
     1) mu_clamped   : clamp(mu_pred, 0, 1)，局部预测荧光强度 (精确区分纯黑零背景与高亮度结构)；
@@ -658,6 +729,8 @@ def compute_optical_uncertainty_observables(
     pad_r = psf_kernel.shape[-1] // 2
     padded_mu = F.pad(mu_pos, (pad_r, pad_r, pad_r, pad_r), mode="replicate")
     reblurred = F.conv2d(padded_mu, psf_kernel.to(dtype=mu_pos.dtype, device=mu_pos.device))
+    if bg_hat is not None:
+        reblurred = reblurred + bg_hat.float()
     fwd_res = torch.abs(reblurred - raw_mean)
 
     smooth_raw = F.avg_pool2d(F.pad(raw_mean, (1, 1, 1, 1), mode="replicate"), kernel_size=3, stride=1)

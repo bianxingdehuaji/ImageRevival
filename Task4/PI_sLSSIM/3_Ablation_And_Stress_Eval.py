@@ -24,6 +24,7 @@ PROJECT_ROOT = SCRIPT_PATH.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from db.sim_experiment_db import get_sim_connection, log_sim_metric
 from Task4.optical_metrics import (
     compute_double_peak_dip_ratio,
     compute_radial_power_spectrum,
@@ -212,7 +213,56 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--max-samples", type=int, default=16, help="每个切片最多评测的样本数 (默认 16 全量)")
     parser.add_argument("--max-plots-per-split", type=int, default=2, help="每个切片最多导出的并排对比图数 (默认 2)")
+    parser.add_argument("--matched-seed", type=int, help="Verify matched runs and log missing stress metrics")
+    parser.add_argument("--biosr", action="store_true", help="Compare BioSR P1-P8 to matched L1, Grad and Fwd")
+    parser.add_argument("--c11", action="store_true")
+    parser.add_argument("--c10", action="store_true")
+    parser.add_argument("--c89", action="store_true")
+    parser.add_argument("--c7", action="store_true", help="Compare native phase losses with L1 and P8")
     return parser.parse_args()
+
+
+def matched_entries(seed: int, biosr: bool = False, c7: bool = False, c89=False, c10=False, c11=False):
+    entries, ids, recorded = [], {}, set()
+    reference = None
+    with get_sim_connection() as conn:
+        terms = ("l1", "grad", "fft", "hess", "sparse", "nonneg", "fwd", "all")
+        if biosr:
+            terms = ("l1", "grad", "fwd", *(f"p{i}" for i in range(1, 9)))
+        if c7:
+            terms = ("l1", "p8", "c7raw", "c7noise")
+        if c89:
+            from Task4.PI_sLSSIM.phase_controls import TERMS
+            terms = ("l1", "c7noise", *TERMS)
+        if c10:
+            from Task4.PI_sLSSIM.phase_controls import C10
+            terms = ("l1", "c7noise", *C10)
+        if c11:
+            from Task4.PI_sLSSIM.run_c11 import TERMS
+            terms = TERMS
+        for term in terms:
+            tag = f"matched_{term}_s{seed}"
+            row = conn.execute(
+                "SELECT run_id, ckpt_path FROM sim_runs WHERE model_name=? ORDER BY run_id DESC LIMIT 1",
+                (f"PI-sLSSIM-RCAN ({tag})",),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Missing run {tag}")
+            path = PROJECT_ROOT / row["ckpt_path"]
+            ckpt = torch.load(path, map_location="cpu", weights_only=True)
+            config = {k: v for k, v in ckpt["training_args"].items()
+                      if not k.startswith("lambda_") and k not in ("variant_tag", "matched_loss", "no_charbonnier")}
+            signature = (ckpt["initial_sha256"], ckpt["batches_sha256"], config)
+            if reference is None:
+                reference = signature
+            if not all(signature) or signature != reference:
+                raise ValueError(f"Unmatched training inputs or settings for {tag}")
+            entries.append((term, path))
+            ids[term] = row["run_id"]
+            recorded.update(tuple(r) for r in conn.execute(
+                "SELECT run_id, eval_split, sample_name FROM sim_metrics WHERE run_id=?", (ids[term],)))
+    print("Matched run IDs", ids)
+    return entries, ids, recorded
 
 
 def main() -> None:
@@ -220,7 +270,18 @@ def main() -> None:
     output_dir = PROJECT_ROOT / "output" / "Task4" / "PI_sLSSIM" / SCRIPT_PATH.stem
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    entries = discover_model_entries(PROJECT_ROOT, args.ckpts, include_task3=not args.no_task3_baseline)
+    if args.c7 and (args.biosr or args.matched_seed is None):
+        raise ValueError("--c7 requires --matched-seed without --biosr")
+    if args.biosr and args.matched_seed is None:
+        raise ValueError("--biosr requires --matched-seed")
+    if args.matched_seed is not None:
+        if args.ckpts:
+            raise ValueError("Choose --matched-seed or --ckpts")
+        entries, ids, recorded = matched_entries(args.matched_seed, args.biosr, args.c7, args.c89, args.c10, args.c11)
+        output_dir /= f"matched_s{args.matched_seed}" + ("_c11" if args.c11 else "_c10" if args.c10 else "_c89" if args.c89 else "_biosr" if args.biosr else "_c7" if args.c7 else "")
+        output_dir.mkdir(exist_ok=True)
+    else:
+        entries = discover_model_entries(PROJECT_ROOT, args.ckpts, include_task3=not args.no_task3_baseline)
     if not entries:
         raise FileNotFoundError("未发现任何可评测的 Task4/Task3 权重，请先运行训练脚本。")
 
@@ -307,6 +368,16 @@ def main() -> None:
                     agg[label]["dip"].append(m_dip)
                 agg[label]["rse"].append(m_rse)
                 agg[label]["r2"].append(m_r2)
+                if args.matched_seed is not None:
+                    key = (ids[label], split_name, gt_path.name)
+                    if key not in recorded:
+                        log_sim_metric(
+                            run_id=ids[label], sample_name=gt_path.name, eval_split=split_name,
+                            model_psnr=m_psnr, model_ssim=m_ssim, model_nrmse=m_nrmse,
+                            widefield_psnr=wf_psnr, model_fwhm_px=m_fwhm,
+                            gt_fwhm_px=stats_for_plot["GT (High-NA)"]["fwhm"], squirrel_rse=m_rse,
+                        )
+                        recorded.add(key)
 
                 preds_for_plot[label] = pred
                 stats_for_plot[label] = {"psnr": m_psnr, "ssim": m_ssim, "fwhm": m_fwhm}

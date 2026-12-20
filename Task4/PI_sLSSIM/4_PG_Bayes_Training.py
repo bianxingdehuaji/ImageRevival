@@ -57,6 +57,7 @@ from Task4.physics_priors import (
     PhysicsGuidedHeteroscedasticLoss,
     PhysicsInformedSIMLoss,
     build_aleau_adaptive_hessian_weight,
+    compute_cv_sparsity_loss,
 )
 from Task4.PI_sLSSIM.pi_slssim_model import (
     PIDLsLSSIM_RCAN,
@@ -240,6 +241,8 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--patch-size", type=int, default=128)
+    parser.add_argument("--enable-bg-branch", action="store_true")
+    parser.add_argument("--lambda-cv-sparse", type=float, default=0.0)
     parser.add_argument("--samples-per-epoch", type=int, default=512)
     parser.add_argument("--features", type=int, default=64)
     parser.add_argument("--num-groups", type=int, default=5)
@@ -253,6 +256,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.lambda_cv_sparse < 0:
+        raise ValueError("--lambda-cv-sparse must be nonnegative")
     set_seed(args.seed)
     frame_equalize = bool(args.frame_equalize)
     phys_guide_uncer = not bool(args.no_phys_uncer_guide)
@@ -285,6 +290,7 @@ def main() -> None:
         psf_sigma_px=args.psf_sigma,
         enable_uncertainty_head=True,
         phys_guide_uncer=phys_guide_uncer,
+        enable_bg_branch=args.enable_bg_branch,
     ).to(device)
 
     warm_ckpt = None if args.no_warmstart else discover_best_warmstart_ckpt(PROJECT_ROOT, args.base_ckpt)
@@ -300,7 +306,12 @@ def main() -> None:
             k: v for k, v in base_sd.items()
             if (not k.startswith("uncer_tail.")) or (k in model.state_dict() and model.state_dict()[k].shape == v.shape)
         }
-        model.load_state_dict(filtered_sd, strict=False)
+        missing, _ = model.load_state_dict(filtered_sd, strict=False)
+    new_background = args.enable_bg_branch and (
+        warm_ckpt is None or any(k.startswith("bg_branch.") for k in missing)
+    )
+    if new_background and not args.step1_epochs:
+        raise ValueError("A new background branch requires Step 1 training")
         print(f"[PG-Bayes] 已热启动加载底座: {warm_ckpt.relative_to(PROJECT_ROOT)}")
 
     recon_criterion = PhysicsInformedSIMLoss(
@@ -343,6 +354,7 @@ def main() -> None:
     )
 
     config_summary = (
+        f"bg={int(args.enable_bg_branch)} cv={args.lambda_cv_sparse:g} | "
         f"{recon_criterion.describe()} | pgUncer={int(phys_guide_uncer)}(fwdVar={eff_lambda_fwd_var:g}) | "
         f"adaHess={int(use_adaptive_hess)} | K={args.num_snapshots} | za={args.zernike_aug_prob:g}@{args.zernike_max_rms:g}w"
     )
@@ -360,7 +372,9 @@ def main() -> None:
         init_psnr, init_ssim = evaluate_deterministic_val(
             model, val_samples, device, args.psf_sigma, args.input_mode, frame_equalize
         )
-        best_step1_psnr = init_psnr
+        # An untrained background is not eligible for checkpoint selection.
+        if not new_background:
+            best_step1_psnr = init_psnr
         step1_psnr_hist.append((0, init_psnr))
         print(f"  [Warmstart Baseline Val] Mean PSNR: {init_psnr:.2f} dB | Mean SSIM: {init_ssim:.4f}")
 
@@ -391,8 +405,11 @@ def main() -> None:
                 target = target.to(device, non_blocking=True)
                 opt1.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
-                    pred = model(inp)
+                    pred, bg_hat = model.forward_with_background(inp)
                     loss, _ = recon_criterion(pred, target=target, inp_10ch=inp, prior_scale=p_scale)
+                    if bg_hat is not None:
+                        # Fit only the background to the observed excess over blurred GT.
+                        loss = loss + recon_criterion.raw_confocal_fwd_fn(target, inp, bg_hat)
                 if scaler1.is_enabled():
                     scaler1.scale(loss).backward()
                     scaler1.unscale_(opt1)
@@ -423,7 +440,8 @@ def main() -> None:
             else:
                 print(f"  [Step1 Ep {ep:02d}/{args.step1_epochs:02d}] Loss: {avg_l1:.5f} | LR: {sch1.get_last_lr()[0]:.2e}")
 
-        model.load_state_dict(best_backbone_state, strict=False)
+        if val_samples:
+            model.load_state_dict(best_backbone_state, strict=True)
 
     # =========================================================================
     # Step 2 (DeT): 冻结主干，训练物理引导偶然不确定度头 (Uncer. tail)
@@ -525,6 +543,8 @@ def main() -> None:
                         prior_scale=1.0,
                         spatial_hess_weight=hess_w,
                     )
+                    if args.lambda_cv_sparse:
+                        loss3 = loss3 + args.lambda_cv_sparse * compute_cv_sparsity_loss(mu_pred, log_var)
                 loss3.backward()
                 torch.nn.utils.clip_grad_norm_(sgld_params, max_norm=1.5)
                 opt3.step()
@@ -696,6 +716,8 @@ def main() -> None:
             "variant_tag": args.variant_tag,
             "enable_uncertainty_head": True,
             "phys_guide_uncer": phys_guide_uncer,
+            "enable_bg_branch": args.enable_bg_branch,
+            "lambda_cv_sparse": args.lambda_cv_sparse,
             "use_adaptive_hess": use_adaptive_hess,
             "input_mode": args.input_mode,
             "frame_equalize": frame_equalize,

@@ -238,7 +238,7 @@ class UnrolledProximalRefinement(nn.Module):
 class PhysicsGuidedUncertaintyHead(nn.Module):
     """Phase 2.5 物理可观测量引导的轻量级偶然不确定度预测头 (Uncer. tail)。
 
-    输入由主干深层特征 [B, C, H, W] 与 3 通道零参数光学物理场 [Φ_shot, V_mod, R_fwd] 拼接而成；
+    输入由主干深层特征与 5 通道光学观测量拼接而成；
     当 use_physics_guidance=False 时将物理通道置零退化为原论文纯黑盒 BayesDL 头，保持同参数量公平消融。
     输出有界对数方差 log_var = log(σ_AleaU^2) ∈ [-12.0, 2.0]。
     """
@@ -277,12 +277,13 @@ class PhysicsGuidedUncertaintyHead(nn.Module):
         backbone_feat: torch.Tensor,
         inp_10ch: torch.Tensor,
         mu_pred: torch.Tensor,
+        bg_hat: torch.Tensor | None = None,
     ) -> torch.Tensor:
         # 采用严格局部 17x17 邻域高通去直流，既滤除 CALayer 分块全局池化偏移 (100% 消除滑窗方块伪影)，又保持逐像素平移不变性
         local_dc = F.avg_pool2d(F.pad(backbone_feat, (8, 8, 8, 8), mode="replicate"), kernel_size=17, stride=1)
         feat_local = backbone_feat - local_dc
         if self.use_physics_guidance:
-            phys_obs = compute_optical_uncertainty_observables(inp_10ch, mu_pred, self.psf_kernel)
+            phys_obs = compute_optical_uncertainty_observables(inp_10ch, mu_pred, self.psf_kernel, bg_hat)
             phys_obs = phys_obs.to(dtype=feat_local.dtype, device=feat_local.device)
         else:
             b, _, h, w = feat_local.shape
@@ -311,6 +312,7 @@ class PIDLsLSSIM_RCAN(nn.Module):
         psf_sigma_px: float = 2.0,
         enable_uncertainty_head: bool = False,
         phys_guide_uncer: bool = True,
+        enable_bg_branch: bool = False,
     ):
         super().__init__()
         self.in_channels = in_channels
@@ -352,7 +354,17 @@ class PIDLsLSSIM_RCAN(nn.Module):
         else:
             self.uncer_tail = None
 
-    def _forward_backbone_and_mean(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        self.bg_branch = None
+        if enable_bg_branch:
+            self.bg_branch = nn.Sequential(
+                nn.AvgPool2d(16, ceil_mode=True),
+                nn.Conv2d(features, 16, 3, padding=1), nn.ReLU(),
+                nn.Conv2d(16, 1, 3, padding=1), nn.ReLU(),
+            )
+            nn.init.normal_(self.bg_branch[-2].weight, std=0.001)
+            nn.init.constant_(self.bg_branch[-2].bias, 0.02)
+
+    def _forward_backbone_and_mean(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         feat = self.head(x)
         res = self.body(feat) + feat
         out = self.tail(res)
@@ -360,10 +372,20 @@ class PIDLsLSSIM_RCAN(nn.Module):
             raw_mean = x[:, :9].mean(dim=1, keepdim=True)
             for blk in self.proximal_blocks:
                 out = blk(out, raw_mean)
-        return res, out
+        return res, out, feat
+
+    def _background(self, feat: torch.Tensor) -> torch.Tensor | None:
+        if self.bg_branch is None:
+            return None
+        return F.interpolate(self.bg_branch(feat.detach()), size=feat.shape[-2:],
+                             mode="bilinear", align_corners=False)
+
+    def forward_with_background(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        _, out, feat = self._forward_backbone_and_mean(x)
+        return out, self._background(feat)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        _, out = self._forward_backbone_and_mean(x)
+        _, out, _ = self._forward_backbone_and_mean(x)
         return out
 
     def forward_with_uncertainty(
@@ -374,9 +396,9 @@ class PIDLsLSSIM_RCAN(nn.Module):
         """同时返回超分预测均值 mu [B, 1, H, W] 与对数方差 log_var [B, 1, H, W]。"""
         if self.uncer_tail is None:
             raise RuntimeError("当前 PIDLsLSSIM_RCAN 未启用 enable_uncertainty_head=True。")
-        res, out = self._forward_backbone_and_mean(x)
+        res, out, feat = self._forward_backbone_and_mean(x)
         feat_for_u = res.detach() if detach_backbone_for_uncer else res
-        log_var = self.uncer_tail(feat_for_u, x, out)
+        log_var = self.uncer_tail(feat_for_u, x, out, self._background(feat))
         return out, log_var
 
 
@@ -541,7 +563,7 @@ def infer_mc_tiled_raised_cosine(
     frame_equalize: bool = False,
     tile_size: int = 256,
     overlap: int = 32,
-    bg_gate_tau: float = 0.008,
+    bg_gate_tau: float = 0.016,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """对 K 组 SGLD 物理后验快照执行蒙特卡洛余弦滑窗推理 (适配 8 GB 显存)：
     返回:

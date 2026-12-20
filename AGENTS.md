@@ -1,5 +1,7 @@
 # ImageRevival Agent Guidelines (`AGENTS.md`)
 
+交接入口见 [HANDOVER.md](HANDOVER.md) 和 [研究版本 v1.0](log/2026-12-20_Task4_v1.md)。新实验先核实数据库、权重与当前工作树，保留历史报告。
+
 Highest-priority file management and engineering spec for AI agents and developers working on `ImageRevival`. All new tasks, algorithms, refactors, checkpoints, and outputs must comply.
 
 ---
@@ -33,6 +35,7 @@ ImageRevival/
 │   ├── physics_priors.py     # Differentiable optical priors, Zernike OTF, heteroscedastic & adaptive Hessian
 │   ├── optical_metrics.py    # Optical & Bayesian metrics (FWHM, Dip, RSE, V_perp/V_par, Calib-MAE, AUSE)
 │   └── PI_sLSSIM/            # Deterministic (1-3) & Phase 2.5 PG-Bayes (4-5) training/eval scripts
+├── log/                      # Tracked Markdown research reports and README.md index
 ├── datasets/                 # Task-partitioned datasets (never recreate root input/)
 │   ├── Task1/                # Task1 test images (migrated from old root input/)
 │   ├── Task2/                # Task2 natural images (train/, val/)
@@ -108,7 +111,14 @@ ImageRevival/
 
 ---
 
-## 8. Pre-Completion Checklist
+## 8. Research logs
+
+- Save stage reports in `log/YYYY-MM-DD_TaskN_topic.md` and link them from `log/README.md`. Use a new dated entry for later experiments so earlier conclusions remain traceable.
+- Include the question, baseline and run IDs, data split, controlled settings, metrics, limitations and reproduction commands. Separate optical calibration metrics from reconstruction metrics.
+- Cite primary papers next to the relevant method. Distinguish original equations, project adaptations and untested ideas. State which constraints were actually enabled for the reported model.
+- Track Markdown only. Link to figures under `output/`, weights under `model/` and experiment records under `db/` using relative paths. Do not copy generated artifacts, local papers or raw console logs into `log/`.
+
+## 9. Pre-Completion Checklist
 
 - [ ] `PROJECT_ROOT` resolved via `Path(__file__).resolve()` (no hardcoded paths)?
 - [ ] Data read strictly from `datasets/TaskN/`?

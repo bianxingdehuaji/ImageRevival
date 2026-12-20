@@ -12,6 +12,7 @@
 # 4. 实验超参数、物理损失权重与六维光学指标自动写入 db/sim_experiments.db。
 
 import argparse
+import hashlib
 from datetime import datetime
 from functools import lru_cache
 import math
@@ -37,6 +38,7 @@ PROJECT_ROOT = SCRIPT_PATH.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from Task4.PI_sLSSIM import phase_controls as controls
 from Task4.optical_metrics import (
     compute_double_peak_dip_ratio,
     compute_squirrel_rse_and_r2,
@@ -202,7 +204,10 @@ class PIsLSSIMPatchDataset(Dataset):
             out = dc + (out - dc) * s_xy[None, ...]
         return np.clip(out, 0.0, 1.0).astype(np.float32)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+    return_carriers = False
+    phase_config = None
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, ...]:
         # 使用随机均匀采样，避免 samples_per_epoch < len(samples) 时因按字母排序只采到前段 CCPs 样本
         raw_path, gt_path = random.choice(self.samples)
         gt = cached_load_gt(str(gt_path))
@@ -300,10 +305,12 @@ class PIsLSSIMPatchDataset(Dataset):
             raw_patch = self._augment_physical_stress(raw_patch, difficulty=self.stress_difficulty)
 
         # 物理对称几何增强：仅做水平/垂直翻转（组合即包含 180° 旋转），移除会打乱 SIM 载波方向槽位的 90°/270° 旋转
-        if random.random() < 0.5:
+        flip_x = random.random() < 0.5
+        if flip_x:
             raw_patch = raw_patch[:, :, ::-1].copy()
             gt_patch = gt_patch[:, ::-1].copy()
-        if random.random() < 0.5:
+        flip_y = random.random() < 0.5
+        if flip_y:
             raw_patch = raw_patch[:, ::-1, :].copy()
             gt_patch = gt_patch[::-1, :].copy()
 
@@ -322,10 +329,22 @@ class PIsLSSIMPatchDataset(Dataset):
             input_mode=self.input_mode,
             frame_equalize=self.frame_equalize,
         )
-        return (
+        pair = (
             torch.from_numpy(inp).float(),
             torch.from_numpy(gt_patch[None, ...].astype(np.float32, copy=False)),
         )
+        if self.phase_config is not None:
+            from Task4.pupil_fit import measurement
+            return (*pair, *measurement(raw_path,self.phase_config,top,left,p,flip_x,flip_y))
+        if not self.return_carriers:
+            return pair
+        # Median DC/sideband correlations on BioSR train level_08 only.
+        axes = {"CCPs": [(16, 181), (148, -104), (165, 77)],
+                "Microtubules": [(16, 176), (144, -102), (160, 75)]}
+        k = torch.tensor(axes[gt_path.name.split("_")[0]], dtype=torch.float32)
+        k[:, 0] *= (-1 if flip_x else 1) / w_gt
+        k[:, 1] *= (-1 if flip_y else 1) / h_gt
+        return (*pair, k)
 
 
 def parse_args() -> argparse.Namespace:
@@ -365,7 +384,39 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-interval", type=int, default=5, help="每隔多少轮在独立验证集上按 PSNR 评估并选优保存权重 (默认 5)")
     parser.add_argument("--max-val-plots", type=int, default=6, help="验证集最多保存的复合光学对比图数量 (默认 6)")
     parser.add_argument("--seed", type=int, default=42, help="随机种子")
-    return parser.parse_args()
+    terms = ("grad", "fft", "hess", "sparse", "nonneg", "fwd")
+    biosr = {
+        **dict.fromkeys(controls.TERMS + controls.C10, ()), "c7raw": (), "c7noise": (),
+        "p1": (), "p2": ("grad",), "p3": ("grad", "hess"),
+        "p4": ("grad", "hess", "nonneg"), "p5": ("grad", "hess"),
+        "p6": ("grad", "hess", "nonneg"), "p7": ("grad", "hess"), "p8": ("fwd",),
+    }
+    parser.add_argument("--matched-loss", choices=("l1", *terms, "all", *biosr),
+                        help="Controlled loss comparison with fixed last epoch")
+    parser.add_argument("--data-seed", type=int, default=argparse.SUPPRESS,
+                        help="Cross L1 initialization (--seed) with a separate sampling seed")
+    args = parser.parse_args()
+    if hasattr(args, "data_seed") and (args.matched_loss != "l1" or args.num_workers != 0):
+        parser.error("--data-seed requires --matched-loss l1 and --num-workers 0")
+    if args.matched_loss:
+        if args.init_ckpt or args.proximal_steps or args.frame_equalize or args.input_mode != "full9":
+            parser.error("Matched runs require fresh full9 RCAN without proximal steps or equalization")
+        args.variant_tag = f"matched_{args.matched_loss}_s{args.seed}"
+        if hasattr(args, "data_seed"):
+            args.variant_tag += f"_d{args.data_seed}"
+        args.no_curriculum = args.no_charbonnier = True
+        args.lambda_l1 = 1.0
+        args.fg_weight = args.online_stress_prob = args.zernike_aug_prob = 0.0
+        args.val_interval = args.epochs
+        if args.matched_loss in ("p1", "p2", "p5", "p6", "p7"):
+            args.no_charbonnier = False
+            if args.matched_loss != "p1":
+                args.lambda_l1, args.lambda_grad = 0.8, 0.2
+        active = biosr.get(args.matched_loss, terms if args.matched_loss == "all" else (args.matched_loss,))
+        for name in terms:
+            if name not in active:
+                setattr(args, f"lambda_{name}", 0.0)
+    return args
 
 
 def compute_pg_curriculum(epoch: int, total_epochs: int, enable_curriculum: bool = True) -> tuple[float, float]:
@@ -474,12 +525,18 @@ def save_loss_curves(
 def main() -> None:
     args = parse_args()
     set_seed(args.seed)
+    if hasattr(args, "data_seed"):
+        # __getitem__ ignores indices and draws patches and augmentations via random.
+        random.seed(args.data_seed)
+        np.random.seed(args.data_seed)
     frame_equalize = bool(args.frame_equalize)
 
     train_dir = resolve_task4_split_dir(PROJECT_ROOT, "train")
     val_dir = resolve_task4_split_dir(PROJECT_ROOT, "val")
     model_dir = PROJECT_ROOT / "model" / "Task4" / "PI_sLSSIM"
     output_dir = PROJECT_ROOT / "output" / "Task4" / "PI_sLSSIM" / SCRIPT_PATH.stem
+    if args.matched_loss:
+        output_dir /= args.variant_tag
     model_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -511,16 +568,21 @@ def main() -> None:
         lambda_fwd=args.lambda_fwd,
         psf_sigma_px=args.psf_sigma,
     ).to(device)
+    criterion.hess_fn.directional = args.matched_loss in ("p6", "p7")
     loss_summary_str = (
         f"{criterion.describe()} | mode={args.input_mode} | eq={int(frame_equalize)} | "
         f"curr={int(enable_curriculum)} | za={args.zernike_aug_prob:g}@{args.zernike_max_rms:g}w"
     )
 
+    if args.matched_loss:
+        loss_summary_str += f" | directional={criterion.hess_fn.directional} Adam seed={args.seed} batch={args.batch_size} patch={args.patch_size} samples={args.samples_per_epoch} final"
     print(
         f"[Task4 PI-sLSSIM] Variant: {args.variant_tag} | Device: {device} | AMP: {amp_dtype if use_amp else 'fp32'}\n"
         f"  Train: {len(train_samples)} | Val: {len(val_samples)} | Config: {loss_summary_str}"
     )
 
+    if hasattr(args, "data_seed"):
+        loss_summary_str += f" data_seed={args.data_seed}"
     dataset = PIsLSSIMPatchDataset(
         samples=train_samples,
         patch_size=args.patch_size,
@@ -532,6 +594,18 @@ def main() -> None:
         zernike_aug_prob=args.zernike_aug_prob,
         zernike_max_rms=args.zernike_max_rms,
     )
+    dataset.return_carriers = args.matched_loss == "p8"
+    phase_loss = None
+    phase_ids = []
+    phase_weight = 0.001
+    controlled = args.matched_loss in controls.TERMS
+    diagnostics = None
+    if controlled or args.matched_loss in controls.C10 + ("c7raw", "c7noise"):
+        from Task4.pupil_fit import RawPhaseLoss, training_calibration
+        phase_ids, dataset.phase_config = training_calibration()
+        phase_loss = RawPhaseLoss(dataset.phase_config, args.matched_loss != "c7raw", args.patch_size).to(device)
+        loss_summary_str += f" | raw AC {phase_weight} hetero={phase_loss.hetero} C56={phase_ids}"
+        print(loss_summary_str)
     loader = DataLoader(
         dataset,
         batch_size=args.batch_size,
@@ -562,7 +636,21 @@ def main() -> None:
     total_params = sum(p.numel() for p in model.parameters())
     print(f"  RCAN 参数量: {total_params / 1e6:.2f} M (Proximal steps: {args.proximal_steps})")
 
-    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
+    if args.matched_loss:
+        if args.matched_loss == "l1":
+            from Task3.DL_sLSSIM.slssim_model import DLsLSSIM_RCAN
+            with torch.random.fork_rng(devices=[]):
+                reference = DLsLSSIM_RCAN(features=args.features, num_groups=args.num_groups, num_rcab=args.num_rcab)
+                reference.load_state_dict(model.state_dict(), strict=True)
+            model = reference.to(device)
+        model.to(memory_format=torch.channels_last)
+        initial = hashlib.sha256()
+        batches = hashlib.sha256()
+        for param in model.parameters():
+            initial.update(param.detach().cpu().numpy().tobytes())
+        optimizer = optim.Adam(model.parameters(), lr=args.lr)
+    else:
+        optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs), eta_min=1e-6)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
 
@@ -582,6 +670,12 @@ def main() -> None:
         torch.save(
             {
                 "model_state_dict": model.state_dict(),
+                "training_args": vars(args),
+                "phase_diagnostics": diagnostics,
+                "phase_calibration_runs": phase_ids,
+                "phase_weight": phase_weight if phase_loss is not None else 0.,
+                "initial_sha256": initial.hexdigest() if args.matched_loss else None,
+                "batches_sha256": batches.hexdigest() if args.matched_loss else None,
                 "model_name": f"PI-sLSSIM-RCAN ({args.variant_tag})",
                 "variant_tag": args.variant_tag,
                 "input_mode": args.input_mode,
@@ -615,6 +709,29 @@ def main() -> None:
             ckpt_path,
         )
 
+    completed = 0
+    if args.matched_loss:
+        resume_path = model_dir / f"resume_{args.variant_tag}_{run_timestamp}.pth"
+        previous = max(model_dir.glob(f"resume_{args.variant_tag}_*.pth"),
+                       key=lambda p: p.stat().st_mtime, default=None)
+        if previous:
+            state = torch.load(previous, map_location="cpu", weights_only=True)
+            if state["args"] == vars(args) and state.get("phase_ids",[]) == phase_ids:
+                resume_path = previous
+                completed = state["epoch"]
+                history = state["history"]
+                model.load_state_dict(state["model"])
+                optimizer.load_state_dict(state["optimizer"])
+                scheduler.load_state_dict(state["scheduler"])
+                scaler.load_state_dict(state["scaler"])
+                print(f"Replaying input stream to resume after epoch {completed}")
+    if controlled:
+        if completed:
+            diagnostics = state["diagnostics"]
+            phase_weight = diagnostics["lambda"]
+        else:
+            diagnostics = controls.audit(model, loader, phase_loss, device, phase_ids)
+        print("Run84 training residual audit", diagnostics, flush=True)
     for epoch in range(1, args.epochs + 1):
         prior_scale, stress_diff = compute_pg_curriculum(epoch, args.epochs, enable_curriculum=enable_curriculum)
         dataset.stress_difficulty = stress_diff
@@ -622,36 +739,90 @@ def main() -> None:
         epoch_sums = {k: 0.0 for k in history}
         pbar = tqdm(loader, desc=f"Epoch {epoch:03d}/{args.epochs:03d}", leave=False)
 
-        for inp, target in pbar:
+        for batch_idx, (inp, target, *metadata) in enumerate(pbar):
+            if args.matched_loss:
+                batches.update(inp.numpy().tobytes())
+                batches.update(target.numpy().tobytes())
+                if epoch <= completed:
+                    continue
             inp = inp.to(device, non_blocking=True)
             target = target.to(device, non_blocking=True)
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
                 pred = model(inp)
-                loss, comp = criterion(pred, target=target, inp_10ch=inp, prior_scale=prior_scale)
+                carriers = metadata[0].to(device) if dataset.return_carriers else None
+                loss, comp = criterion(pred, target=target, inp_10ch=inp, prior_scale=prior_scale,
+                                       carriers=carriers)
+                if phase_loss is not None:
+                    tensors = [t.to(device, non_blocking=True) for t in metadata]
+                    if args.matched_loss in controls.C10:
+                        with torch.autocast(device.type, enabled=False):
+                            r, v = phase_loss(pred, *tensors, components=True)
+                            step = (epoch - 1) * len(loader) + batch_idx
+                            ac = controls.objective(args.matched_loss, r, v, None, step)
+                    elif controlled:
+                        with torch.autocast(device.type, enabled=False):
+                            r, v = phase_loss(pred, *tensors, components=True)
+                            step = (epoch - 1) * len(loader) + batch_idx
+                            ac = controls.objective(args.matched_loss, r, v, diagnostics["delta"], step)
+                            if batch_idx == 0 and (epoch == 1 or epoch % 5 == 0):
+                                gp = controls.grad_norm(ac, model)
+                                gs = controls.grad_norm(loss, model)
+                                if not step:
+                                    ref = controls.grad_norm((r.square() / v).mean(), model)
+                                    scale = {"c8half": .5, "c8double": 2.}.get(args.matched_loss, 1.)
+                                    phase_weight = .001 * scale * ref / gp
+                                    if not math.isfinite(phase_weight) or phase_weight <= 0:
+                                        raise ValueError("Invalid gradient calibration")
+                                    diagnostics.update({"lambda": phase_weight, "ref_norm": ref})
+                                diagnostics["grad"].append([epoch, gp, gs, phase_weight * gp / gs])
+                                print("Gradient calibration", phase_weight, diagnostics["grad"][-1], flush=True)
+                    else:
+                        ac = phase_loss(pred, *tensors)
+                    loss = loss + phase_weight * ac
+                    comp["total"], comp["fwd"] = loss.item(), ac.item()
 
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
+                if not args.matched_loss:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
                 scaler.step(optimizer)
                 scaler.update()
             else:
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
+                if not args.matched_loss:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
                 optimizer.step()
 
             for k, v in comp.items():
                 epoch_sums[k] += v
             pbar.set_postfix(tot=f"{comp['total']:.4f}", l1=f"{comp['l1']:.4f}", hess=f"{comp['hessian']:.3f}")
 
+        if epoch <= completed:
+            if epoch == completed:
+                if batches.hexdigest() != state["digest"]:
+                    raise RuntimeError("Training samples changed since checkpoint")
+                torch.set_rng_state(state["rng"])
+                random.setstate(state["python_rng"])
+                if use_amp:
+                    torch.cuda.set_rng_state(state["cuda_rng"])
+            continue
         scheduler.step()
         n_batches = max(1, len(loader))
         for k in history:
             history[k].append(epoch_sums[k] / n_batches)
 
         cur_tot = history["total"][-1]
+        if args.matched_loss and epoch % 5 == 0 and epoch < args.epochs:
+            tmp = resume_path.with_suffix(".tmp")
+            torch.save(dict(args=vars(args), diagnostics=diagnostics, phase_ids=phase_ids, epoch=epoch, history=history, model=model.state_dict(),
+                            optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict(),
+                            scaler=scaler.state_dict(), digest=batches.hexdigest(),
+                            rng=torch.get_rng_state(), python_rng=random.getstate(),
+                            cuda_rng=torch.cuda.get_rng_state() if use_amp else None), tmp)
+            tmp.replace(resume_path)
         cur_l1 = history["l1"][-1]
         print(
             f"Epoch {epoch:03d}/{args.epochs:03d} [prior={prior_scale:.2f}, diff={stress_diff:.2f}] - Total: {cur_tot:.5f} "
@@ -691,7 +862,7 @@ def main() -> None:
             "lambda_fft": args.lambda_fft,
             "lambda_hess": args.lambda_hess,
             "lambda_sparse": args.lambda_sparse,
-            "lambda_fwd": args.lambda_fwd,
+            "lambda_fwd": phase_weight if phase_loss is not None else args.lambda_fwd,
         },
         save_path=output_dir / "training_loss_curve.png",
         title_tag=args.variant_tag,
@@ -701,6 +872,8 @@ def main() -> None:
 
     num_effective_frames = {"full9": 9, "confocal_avg": 1, "frames6": 6, "frames3": 3}[args.input_mode]
     init_sim_db()
+    if controlled:
+        loss_summary_str = loss_summary_str.split(" | raw AC")[0] + f" | {args.matched_loss} C56={phase_ids} {diagnostics}"
     run_id = log_sim_run(
         model_name=f"PI-sLSSIM-RCAN ({args.variant_tag})",
         num_frames=num_effective_frames,
@@ -805,6 +978,8 @@ def main() -> None:
         )
 
     print(f"最优权重已保存至: {ckpt_path}")
+    if args.matched_loss:
+        resume_path.unlink(missing_ok=True)
     print(f"训练曲线与复合光学对比图已保存至: {output_dir}")
 
 

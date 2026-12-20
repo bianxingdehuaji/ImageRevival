@@ -61,6 +61,7 @@ def load_pg_bayes_bundle(ckpt_path: Path, device: torch.device) -> tuple[PIDLsLS
         psf_sigma_px=psf_sigma,
         enable_uncertainty_head=True,
         phys_guide_uncer=phys_guide_uncer,
+        enable_bg_branch=bool(ckpt.get("enable_bg_branch", False)),
     ).to(device)
     snapshots = ckpt.get("posterior_snapshots") or [ckpt["model_state_dict"]]
     model.load_state_dict(snapshots[0], strict=False)
@@ -71,6 +72,7 @@ def load_pg_bayes_bundle(ckpt_path: Path, device: torch.device) -> tuple[PIDLsLS
         "input_mode": str(ckpt.get("input_mode", "full9")),
         "frame_equalize": bool(ckpt.get("frame_equalize", False)),
         "num_snapshots": len(snapshots),
+        "lambda_cv_sparse": float(ckpt.get("lambda_cv_sparse", 0.0)),
     }
     return model, snapshots, cfg
 
@@ -106,6 +108,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-task3-compare", action="store_true", help="不同台评测 Task3 60-epoch 基线模型")
     parser.add_argument("--max-samples", type=int, default=16, help="每个切片评测样本数 (默认 16 全量)")
     parser.add_argument("--max-plots-per-split", type=int, default=1, help="每个切片保存的复合诊断图数量 (默认 1)")
+    parser.add_argument("--enable-bg-branch", action="store_true", help="Require a trained background branch")
+    parser.add_argument("--lambda-cv-sparse", type=float, help="Verify training coefficient in checkpoint")
     return parser.parse_args()
 
 
@@ -121,6 +125,10 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     bayes_model, snapshots, b_cfg = load_pg_bayes_bundle(ckpt_path, device)
+    if args.enable_bg_branch and bayes_model.bg_branch is None:
+        raise ValueError("Checkpoint lacks a trained background branch")
+    if args.lambda_cv_sparse is not None and not np.isclose(args.lambda_cv_sparse, b_cfg["lambda_cv_sparse"]):
+        raise ValueError("CV sparsity coefficient differs from checkpoint")
     print(
         f"[PG-Bayes Stress & KIC Benchmark] Loaded: {ckpt_path.name} (K={b_cfg['num_snapshots']}) | Device: {device}"
     )
@@ -165,6 +173,7 @@ def main() -> None:
 
         t3_psnrs, t3_ssims = [], []
         b_psnrs, b_ssims, fwhms, v_perps, v_pars = [], [], [], [], []
+        dark_errors = []
         aleas, episs, creds, calibs, ause_as, ause_sqs = [], [], [], [], [], []
 
         for s_idx, (raw_path, gt_path) in enumerate(samples):
@@ -217,6 +226,9 @@ def main() -> None:
                 fwhms.append(m_fwhm)
             v_perps.append(vp)
             v_pars.append(vl)
+            dark = gt < 0.005
+            if dark.any():
+                dark_errors.append(float(np.abs(pred_mean[dark] - gt[dark]).mean()))
             aleas.append(fg_alea)
             episs.append(fg_epis)
             creds.append(float(cred_map.mean()))
@@ -251,6 +263,8 @@ def main() -> None:
                 )
 
         mean_bp = float(np.mean(b_psnrs))
+        if dark_errors:
+            print(f"{scenario_label} dark MAE (GT < 0.005): {np.mean(dark_errors):.6f}")
         mean_bs = float(np.mean(b_ssims))
         mean_epis = float(np.mean(episs))
         if base_kc_episu is None and scenario_label == "val":
