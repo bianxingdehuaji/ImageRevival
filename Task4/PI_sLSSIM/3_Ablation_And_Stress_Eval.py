@@ -215,6 +215,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-plots-per-split", type=int, default=2, help="每个切片最多导出的并排对比图数 (默认 2)")
     parser.add_argument("--matched-seed", type=int, help="Verify matched runs and log missing stress metrics")
     parser.add_argument("--biosr", action="store_true", help="Compare BioSR P1-P8 to matched L1, Grad and Fwd")
+    parser.add_argument("--c12", action="store_true")
     parser.add_argument("--c11", action="store_true")
     parser.add_argument("--c10", action="store_true")
     parser.add_argument("--c89", action="store_true")
@@ -222,7 +223,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def matched_entries(seed: int, biosr: bool = False, c7: bool = False, c89=False, c10=False, c11=False):
+def matched_entries(seed: int, biosr: bool = False, c7: bool = False, c89=False, c10=False, c11=False, c12=False):
     entries, ids, recorded = [], {}, set()
     reference = None
     with get_sim_connection() as conn:
@@ -239,6 +240,9 @@ def matched_entries(seed: int, biosr: bool = False, c7: bool = False, c89=False,
             terms = ("l1", "c7noise", *C10)
         if c11:
             from Task4.PI_sLSSIM.run_c11 import TERMS
+            terms = TERMS
+        if c12:
+            from Task4.PI_sLSSIM.run_c12 import TERMS
             terms = TERMS
         for term in terms:
             tag = f"matched_{term}_s{seed}"
@@ -277,8 +281,8 @@ def main() -> None:
     if args.matched_seed is not None:
         if args.ckpts:
             raise ValueError("Choose --matched-seed or --ckpts")
-        entries, ids, recorded = matched_entries(args.matched_seed, args.biosr, args.c7, args.c89, args.c10, args.c11)
-        output_dir /= f"matched_s{args.matched_seed}" + ("_c11" if args.c11 else "_c10" if args.c10 else "_c89" if args.c89 else "_biosr" if args.biosr else "_c7" if args.c7 else "")
+        entries, ids, recorded = matched_entries(args.matched_seed, args.biosr, args.c7, args.c89, args.c10, args.c11, args.c12)
+        output_dir /= f"matched_s{args.matched_seed}" + ("_c12" if args.c12 else "_c11" if args.c11 else "_c10" if args.c10 else "_c89" if args.c89 else "_biosr" if args.biosr else "_c7" if args.c7 else "")
         output_dir.mkdir(exist_ok=True)
     else:
         entries = discover_model_entries(PROJECT_ROOT, args.ckpts, include_task3=not args.no_task3_baseline)

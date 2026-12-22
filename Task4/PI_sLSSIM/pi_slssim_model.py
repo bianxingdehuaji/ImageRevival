@@ -128,6 +128,9 @@ def apply_input_mode(raw_stack: np.ndarray, input_mode: str = "full9") -> np.nda
     """构造不同输入消融模式下的 9 通道帧栈 [9, H, W]，保持网络第一层卷积 10 通道输入同构。"""
     if input_mode == "full9":
         return raw_stack.astype(np.float32, copy=False)
+    if input_mode == "dc3":
+        groups = raw_stack.reshape(3, 3, *raw_stack.shape[1:])
+        return np.repeat(groups.mean(axis=1, dtype=np.float32), 3, axis=0)
     if input_mode == "confocal_avg":
         avg = raw_stack.mean(axis=0, keepdims=True).astype(np.float32)
         return np.repeat(avg, 9, axis=0)

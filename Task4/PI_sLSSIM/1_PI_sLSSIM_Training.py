@@ -395,13 +395,20 @@ def parse_args() -> argparse.Namespace:
                         help="Controlled loss comparison with fixed last epoch")
     parser.add_argument("--data-seed", type=int, default=argparse.SUPPRESS,
                         help="Cross L1 initialization (--seed) with a separate sampling seed")
+    parser.add_argument("--c23-dc3", action="store_true", default=argparse.SUPPRESS,
+                        help="C23 matched L1 only: replace each phase triplet by its mean")
     args = parser.parse_args()
+    if hasattr(args, "c23_dc3") and (args.matched_loss != "l1" or hasattr(args, "data_seed")):
+        parser.error("--c23-dc3 requires matched L1 without crossed seeds")
     if hasattr(args, "data_seed") and (args.matched_loss != "l1" or args.num_workers != 0):
         parser.error("--data-seed requires --matched-loss l1 and --num-workers 0")
     if args.matched_loss:
         if args.init_ckpt or args.proximal_steps or args.frame_equalize or args.input_mode != "full9":
             parser.error("Matched runs require fresh full9 RCAN without proximal steps or equalization")
         args.variant_tag = f"matched_{args.matched_loss}_s{args.seed}"
+        if hasattr(args, "c23_dc3"):
+            args.variant_tag = f"c23_dc3_s{args.seed}"
+            args.input_mode = "dc3"
         if hasattr(args, "data_seed"):
             args.variant_tag += f"_d{args.data_seed}"
         args.no_curriculum = args.no_charbonnier = True
@@ -588,7 +595,8 @@ def main() -> None:
         patch_size=args.patch_size,
         samples_per_epoch=args.samples_per_epoch,
         psf_sigma_px=args.psf_sigma,
-        input_mode=args.input_mode,
+        # Keep the L1 sampler, cyclic augmentations and pre-ablation hash identical.
+        input_mode="full9" if args.input_mode == "dc3" else args.input_mode,
         frame_equalize=frame_equalize,
         online_stress_prob=args.online_stress_prob,
         zernike_aug_prob=args.zernike_aug_prob,
@@ -746,6 +754,10 @@ def main() -> None:
                 if epoch <= completed:
                     continue
             inp = inp.to(device, non_blocking=True)
+            if args.input_mode == "dc3":
+                groups = inp[:, :9].unflatten(1, (3, 3))
+                dc = groups.mean(2).repeat_interleave(3, dim=1)
+                inp = torch.cat((dc, inp[:, 9:]), dim=1)
             target = target.to(device, non_blocking=True)
 
             optimizer.zero_grad(set_to_none=True)
@@ -870,7 +882,8 @@ def main() -> None:
         val_psnr_history=val_psnr_history,
     )
 
-    num_effective_frames = {"full9": 9, "confocal_avg": 1, "frames6": 6, "frames3": 3}[args.input_mode]
+    # dc3 still acquires all nine exposures; it stores three distinct means.
+    num_effective_frames = {"full9": 9, "dc3": 9, "confocal_avg": 1, "frames6": 6, "frames3": 3}[args.input_mode]
     init_sim_db()
     if controlled:
         loss_summary_str = loss_summary_str.split(" | raw AC")[0] + f" | {args.matched_loss} C56={phase_ids} {diagnostics}"

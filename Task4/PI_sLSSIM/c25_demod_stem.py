@@ -1,0 +1,170 @@
+"""C25: Blind-Demodulated & Overlap-SNR-Gated Physics Stem for DL-sLSSIM RCAN.
+
+Transforms a normalized 9-frame raw SIM stack [9, H_lr, W_lr] into a 9-channel
+physics-aligned representation [9, 2*H_lr, 2*W_lr] (preserving exact 10-channel
+input isomorphism with Task3/Task4 RCAN when concatenated with the PSF channel):
+  - Channels 0..2: Per-direction widefield DC averages D_d (preserves original
+    directional photometric anchoring, avoiding C24-2 distribution shift).
+  - Channels 3..5: Blind-phase-corrected, explicitly frequency-shifted real 1st-order
+    sidebands H_d^shift = g_d * Re(exp(-i phi_{d,0}) * A_d * exp(-i 2pi k_d · r)),
+    computed WITHOUT noise-amplifying Wiener division and gated by the physical
+    OTF-overlap coherence g_d in [0, 1].
+  - Channels 6..8: Phase-invariant local modulation envelopes g_d * |A_d|, enabling
+    spatially adaptive denoising and scattering/contrast awareness.
+
+All optical parameters (carrier refinement, initial stripe phase phi_{d,0}, and
+overlap SNR gate g_d) are estimated strictly BLINDLY from the raw 9 frames alone.
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import ndimage as ndi
+
+from Task3.sim_physics import build_circular_otf, fourier_upsample_2x
+from Task4.PI_sLSSIM.pi_slssim_model import align_raw_stack_to_size
+
+# Canonical BioSR carrier search centers in cycles / HR pixel (calibrated on train only)
+# Both CCPs (~0.1804) and Microtubules (~0.1755) lie within +/- 0.006 of these 3 angles.
+DEFAULT_CARRIERS_CYC_PER_HR = np.array([
+    [178.5 / 1004.0, 16.0 / 1004.0],
+    [103.0 / 1004.0, -146.0 / 1004.0],
+    [-76.0 / 1004.0, -162.5 / 1004.0],
+], dtype=np.float64)
+
+
+def _blind_estimate_direction(
+    dc_lr: np.ndarray,
+    ac_lr: np.ndarray,
+    k_init_cyc_hr: np.ndarray,
+    otf_hr: np.ndarray,
+    refine_carrier: bool = True,
+) -> tuple[np.ndarray, float, float]:
+    """Blindly refine carrier (ky, kx) [cycles / HR_px] and estimate initial stripe
+    phase phi_0 (rad) and OTF-overlap coherence c_d in [0, 1] using ZERO GT.
+    """
+    h_lr, w_lr = dc_lr.shape
+    h2, w2 = h_lr * 2, w_lr * 2
+
+    # Carrier in cycles per FOV (identical numerically on LR and HR grids because FOV is same)
+    q_init = np.array([k_init_cyc_hr[0] * h2, k_init_cyc_hr[1] * w2], dtype=np.float64)
+
+    if refine_carrier and h_lr >= 128:
+        obj_hp = dc_lr - ndi.gaussian_filter(dc_lr, 4.0)
+        win = np.outer(np.hanning(h_lr), np.hanning(w_lr))
+        prod = (ac_lr * obj_hp) * win
+        y_idx = np.arange(h_lr, dtype=np.float64)
+        x_idx = np.arange(w_lr, dtype=np.float64)
+        # Search +/- 4.0 cycles/FOV (covers both CCPs and Microtubules from shared prior)
+        deltas = np.linspace(-4.0, 4.0, 41)
+        ky_c = q_init[0] + deltas
+        kx_c = q_init[1] + deltas
+        ey = np.exp(-2j * np.pi * ky_c[:, None] * y_idx[None, :] / float(h_lr))
+        ex = np.exp(-2j * np.pi * kx_c[None, :] * x_idx[:, None] / float(w_lr))
+        surf = np.abs(ey @ prod @ ex)
+        iy, ix = np.unravel_index(surf.argmax(), surf.shape)
+        q_yx = np.array([ky_c[iy], kx_c[ix]], dtype=np.float64)
+    else:
+        q_yx = q_init
+
+    k_cyc_hr = np.array([q_yx[0] / float(h2), q_yx[1] / float(w2)], dtype=np.float64)
+
+    # Upsample DC and complex AC sideband to HR grid
+    dc_hr = fourier_upsample_2x(dc_lr.astype(np.float32))
+    c_plus_sp = (
+        fourier_upsample_2x(ac_lr.real.astype(np.float32))
+        + 1j * fourier_upsample_2x(ac_lr.imag.astype(np.float32))
+    ) * 0.5
+
+    yy, xx = np.indices((h2, w2), dtype=np.float64)
+    ramp_minus = np.exp(-2j * np.pi * (k_cyc_hr[0] * yy + k_cyc_hr[1] * xx))
+    c0_spec = np.fft.fft2(dc_hr)
+    cp_shift = np.fft.fft2(c_plus_sp * ramp_minus)
+
+    otf_sp = np.fft.ifft2(otf_hr)
+    otf_shift = np.abs(np.fft.fft2(otf_sp * ramp_minus))
+
+    fy = np.fft.fftfreq(h2)
+    fx = np.fft.fftfreq(w2)
+    rad = np.hypot(fy[:, None], fx[None, :])
+    overlap = (otf_hr > 0.08) & (otf_shift > 0.08) & (rad >= 0.035)
+
+    ref_t = otf_shift[overlap] * c0_spec[overlap]
+    obs_t = otf_hr[overlap] * cp_shift[overlap]
+    denom_r = float(np.vdot(ref_t, ref_t).real)
+    denom_o = float(np.vdot(obs_t, obs_t).real)
+    cross = complex(np.vdot(ref_t, obs_t))
+    coherence = float(np.abs(cross) / max(np.sqrt(denom_r * denom_o), 1e-12))
+    phi0 = float(np.angle(cross))
+    return k_cyc_hr, phi0, coherence
+
+
+def compute_blind_demod_gated_9ch(
+    raw_norm_9_lr: np.ndarray,
+    cutoff_hr: float = 0.21,
+    gate_low: float = 0.05,
+    gate_span: float = 0.20,
+    refine_carrier: bool = True,
+    known_carriers_cyc_hr: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[dict]]:
+    """Compute the 9-channel physics-aligned representation [9, 2*H_lr, 2*W_lr] from a
+    normalized 9-frame raw SIM stack [9, H_lr, W_lr] in [0, 1].
+
+    Returns:
+      feat_9ch: float32 array [9, 2*H_lr, 2*W_lr]
+      meta: list of 3 per-direction dicts {k_cyc_hr, phi0_deg, coherence, gate}
+    """
+    assert raw_norm_9_lr.ndim == 3 and raw_norm_9_lr.shape[0] == 9
+    _, h_lr, w_lr = raw_norm_9_lr.shape
+    h2, w2 = h_lr * 2, w_lr * 2
+
+    raw_3x3 = raw_norm_9_lr.astype(np.float64).reshape(3, 3, h_lr, w_lr)
+    dc_lr = raw_3x3.mean(axis=1)  # [3, h_lr, w_lr]
+    ph_vec = np.exp(-2j * np.pi * np.arange(3) / 3.0)[None, :, None, None]
+    ac_lr = (raw_3x3 * ph_vec).mean(axis=1) * 2.0  # [3, h_lr, w_lr] complex
+
+    # Channels 0..2: Bicubic-upsampled per-direction DC (exact same spatial alignment as RCAN baseline)
+    dc_hr_bicubic = align_raw_stack_to_size(dc_lr.astype(np.float32), h2, w2)
+
+    otf_hr = build_circular_otf(h2, w2, cutoff_ratio=cutoff_hr).astype(np.float64)
+    yy, xx = np.indices((h2, w2), dtype=np.float64)
+    carriers_init = DEFAULT_CARRIERS_CYC_PER_HR if known_carriers_cyc_hr is None else known_carriers_cyc_hr
+
+    shifted_hf = np.empty((3, h2, w2), dtype=np.float32)
+    env_mod = np.empty((3, h2, w2), dtype=np.float32)
+    meta = []
+
+    for d in range(3):
+        k_cyc_hr, phi0, coh = _blind_estimate_direction(
+            dc_lr[d],
+            ac_lr[d],
+            carriers_init[d],
+            otf_hr,
+            refine_carrier=(refine_carrier and known_carriers_cyc_hr is None),
+        )
+        gate = float(np.clip((coh - gate_low) / max(gate_span, 1e-6), 0.0, 1.0))
+
+        # Upsample complex AC sideband to HR grid (exact zero-padded Fourier upsampling preserves carrier phase)
+        c_plus_sp = (
+            fourier_upsample_2x(ac_lr[d].real.astype(np.float32))
+            + 1j * fourier_upsample_2x(ac_lr[d].imag.astype(np.float32))
+        ) * 0.5
+
+        # Explicit phase-corrected frequency shift back to true high spatial frequency:
+        # Re(exp(-i phi0) * C_+1(r) * exp(-i 2pi k_d · r))
+        # Note: multiplied by 2.0 so full +/-1 conjugate pair real sum is represented in 1 real channel!
+        ramp_minus = np.exp(-2j * np.pi * (k_cyc_hr[0] * yy + k_cyc_hr[1] * xx) - 1j * phi0)
+        hf_real = 2.0 * (c_plus_sp * ramp_minus).real
+        env_real = 2.0 * np.abs(c_plus_sp)
+
+        # Soft-clip extreme shot-noise spikes while preserving full linear range for real structures
+        shifted_hf[d] = np.clip(gate * hf_real, -1.0, 1.0).astype(np.float32)
+        env_mod[d] = np.clip(gate * env_real, 0.0, 1.0).astype(np.float32)
+        meta.append({
+            "k_cyc_hr": [round(float(k_cyc_hr[0]), 5), round(float(k_cyc_hr[1]), 5)],
+            "phi0_deg": round(float(np.degrees(phi0)), 2),
+            "coherence": round(coh, 4),
+            "gate": round(gate, 4),
+        })
+
+    feat_9ch = np.concatenate([dc_hr_bicubic, shifted_hf, env_mod], axis=0).astype(np.float32)
+    return feat_9ch, meta

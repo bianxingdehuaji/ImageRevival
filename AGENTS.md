@@ -35,6 +35,7 @@ ImageRevival/
 │   ├── physics_priors.py     # Differentiable optical priors, Zernike OTF, heteroscedastic & adaptive Hessian
 │   ├── optical_metrics.py    # Optical & Bayesian metrics (FWHM, Dip, RSE, V_perp/V_par, Calib-MAE, AUSE)
 │   └── PI_sLSSIM/            # Deterministic (1-3) & Phase 2.5 PG-Bayes (4-5) training/eval scripts
+├── exam/                     # Cross-exam workflow archive (prompt/{builder,examiner}/, report/{builder,examiner}/)
 ├── log/                      # Tracked Markdown research reports and README.md index
 ├── datasets/                 # Task-partitioned datasets (never recreate root input/)
 │   ├── Task1/                # Task1 test images (migrated from old root input/)
@@ -126,3 +127,15 @@ ImageRevival/
 - [ ] `output/` contains only comparison plots and loss curves?
 - [ ] Syntax verified with `.venv\Scripts\python.exe -m py_compile` and smoke-tested?
 - [ ] `.gitignore`, `README.md`, and `AGENTS.md` updated if structure changed?
+
+## 10. External evaluation data
+
+C19 stores BioTISR under datasets/Task4/external_biotisr/ separately from training. See datasets/Task4/README.md for provenance and log/2026-12-21_Task4_C19.md for the evaluated fields.
+
+C20 uses 44 additional BioTISR fields. Cell 054 duplicates C19 Cell 049. See Task4/prepare_biotisr.py and datasets/Task4/README.md for the split used in evaluation.
+
+## 11. Cross-exam workflow (`exam/`)
+
+- Store new Builder handover/execution prompts under `exam/prompt/builder/` and Examiner review prompts under `exam/prompt/examiner/`. Do not leave `*_PROMPT.md` files in the repository root.
+- Keep canonical research logs and cross-exam reports in `log/YYYY-MM-DD_TaskN_topic.md` to preserve history, and maintain role-based index entries in `exam/report/builder/README.md` and `exam/report/examiner/README.md`.
+- Examiners default to read-only verification of `db/sim_experiments.db`, checkpoints, and metrics; record corrections via traceable entries rather than overwriting historical reports or weights.

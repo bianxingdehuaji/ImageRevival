@@ -1,6 +1,6 @@
 # ImageRevival — 图像复原与结构光显微（SIM）重建学习工程
 
-[研究版本 v1.0](log/2026-12-20_Task4_v1.md) · [交接说明](HANDOVER.md) · [工程规范](AGENTS.md)
+[研究版本 v1.0](log/2026-12-20_Task4_v1.md) · [交接说明](HANDOVER.md) · [工程规范](AGENTS.md) · [交叉审查](exam/README.md)
 
 本项目为个人深度学习图像复原与计算光学成像学习仓库，路线为：**传统图像处理基线（Task1）→ 通用深度学习复原（Task2）→ 结构光显微超分辨率重建（Task3）→ 物理约束与多退化鲁棒 SIM 超分辨率（Task4）**。
 
@@ -81,6 +81,7 @@ ImageRevival/
 │   ├── sim_physics.py         # 共享物理正演 (OTF/条纹/噪声)、Wiener-SIM 基线与 TIFF 读取
 │   ├── DFCAN_SIM/             # 2x DFCAN-SIM 训练/推理与 BioSR 数据准备脚本
 │   └── DL_sLSSIM/             # Optics Express 2026 复现 (10通道 scale=1 RCAN 训练/推理)
+├── exam/                      # 双 Agent 交叉审查归档 (prompt/ 与 report/ 分 builder/examiner)
 ├── log/                       # Markdown 研究日志与阶段报告索引
 ├── Task4/                     # 物理约束 SIM 超分辨率与同条件消融
 │   ├── calibrate_biosr.py     # GT 到九帧 Raw 的有效标定
@@ -361,3 +362,11 @@ foreach ($term in 'c7raw','c7noise') {
 |zernike_aberration|26.5192/0.5668|26.4695/0.5725|26.4996/0.5545|-0.0196 [-0.0512, 0.0066]|
 
 区间按细胞配对重采样 10000 次，种子 42，未校正多重比较。训练仅单种子。常规验证平均 FWHM 从 5.984 增至 6.015 px，微管子集减少 0.054 px。不能据此确认实际分辨率提升。
+
+## C19 外部复测
+
+[实验记录](log/2026-12-21_Task4_C19.md) · [论文框架](log/2026-12-21_Task4_C19_paper.md) · [BioTISR 数据说明](datasets/Task4/README.md)。外部数据单独存放在 datasets/Task4/external_biotisr/，未用于训练。
+
+## C20 物理引导的局部 DPR 回混
+
+[外测与消融](log/2026-12-21_Task4_C20.md) · [文献核查](log/2026-12-21_Task4_C20_literature.md) · [交叉审查任务](exam/prompt/examiner/CROSS_EXAM_PROMPT.md)。延用 Task4 的 BioTISR 目录。分组与重复样本说明见 [数据说明](datasets/Task4/README.md)。

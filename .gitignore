@@ -18,6 +18,7 @@ output/
 # Local literature / papers
 Article/
 Articles/
+log/
 
 # Datasets (partitioned by Task; keep empty folder skeletons & docs via .gitkeep / README.md)
 datasets/*
@@ -75,5 +76,13 @@ datasets/Task4/val/gt/*
 .vscode/
 .idea/
 *.log
+*.pth
+*.npy
 .DS_Store
 Thumbs.db
+
+# C19 independent test inputs, never training data
+datasets/Task4/external_biotisr/
+
+# BioTISR C19/C20 source archive, if cached manually
+BioTISR_Microtubules.zip

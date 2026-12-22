@@ -34,3 +34,13 @@
 ```
 
 > 所有 `.tif` 图像及 `val_stress/` 目录均已由根目录 `.gitignore` 自动屏蔽，不随 Git 仓库提交。
+
+## 4. C19 外部评价
+
+Qiao, Chang 与 Xu, Wencong，[2D Data of BioTISR dataset](https://doi.org/10.5281/zenodo.13843670)，2024，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。取 BioTISR_Microtubules.zip 内 Cell_001 起每隔 6 个编号至 055 的十个 ROI。仅取 RawSIMData_level_02.mrc 第一个时间点九帧及 SIM_gt.mrc 第一张配对参考图。按项目 MRC 的 z,y,x 顺序读取，分别从 512 和 1024 网格中心裁出 502 和 1004，保留 uint16 / float32，仅转为 TIFF。见[数据集总说明](https://doi.org/10.5281/zenodo.13984825)。
+
+在项目根目录用 .venv\Scripts\python.exe Task4/prepare_biotisr.py 按 HTTP Range 读取所需前缀，追加 --audit 可单独检查指纹与配对。external_biotisr/raw 和 gt 与 BioSR 编号独立，禁止混入训练。前缀读取未核对整个 13.87 GB 归档的 CRC，文件指纹见 [C19 日志](../../log/2026-12-21_Task4_C19.md)。
+
+## 5. C20 外测扩展
+
+复用上节来源和预处理。.venv\Scripts\python.exe Task4/prepare_biotisr.py --holdout 获取其余唯一视野。049 已用于 C19，054 的 raw 与 gt 均与 049 完全相同，源归档 level_02 和 GT 的 CRC32 也分别相同。首批下载保留 054 作为重复证据，重新准备数据时自动跳过。C20 的 44 个新视野为 001–055 去除上节 10 个编号及 054。它们已经用于外测，之后再用需要标为重复评价。
