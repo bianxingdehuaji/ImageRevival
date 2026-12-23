@@ -168,3 +168,56 @@ def compute_blind_demod_gated_9ch(
 
     feat_9ch = np.concatenate([dc_hr_bicubic, shifted_hf, env_mod], axis=0).astype(np.float32)
     return feat_9ch, meta
+
+
+def compute_eq_blind_demod_gated_9ch(
+    raw_9_lr: np.ndarray,
+    cutoff_hr: float = 0.21,
+    gate_low: float = 0.05,
+    gate_span: float = 0.20,
+    refine_carrier: bool = True,
+    known_carriers_cyc_hr: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[dict]]:
+    """C27 Direction-Equalized Blind-Demodulated & Gated 9-ch Physics Stem.
+
+    Strictly blind (zero GT, zero structure labels, zero learned parameters):
+      1. Subtracts per-orientation dark pedestal (1st percentile of each 3-frame group).
+      2. Equalizes per-orientation mean net intensity to the global mean using a single
+         scalar s_d in [0.5, 2.0] per orientation, preserving physical modulation depth |AC|/DC.
+      3. Normalizes by p99.95 of the equalized DC stack, then runs the exact same
+         blind carrier refinement, explicit frequency shifting, and OTF-overlap gating.
+    """
+    assert raw_9_lr.ndim == 3 and raw_9_lr.shape[0] == 9
+    _, h_lr, w_lr = raw_9_lr.shape
+    raw_3x3 = raw_9_lr.astype(np.float64).reshape(3, 3, h_lr, w_lr)
+
+    # 1. Per-orientation pedestal subtraction
+    eq_3x3 = np.empty_like(raw_3x3)
+    means = np.empty(3, dtype=np.float64)
+    for d in range(3):
+        ped = float(np.percentile(raw_3x3[d], 1.0))
+        sub = np.maximum(raw_3x3[d] - ped, 0.0)
+        eq_3x3[d] = sub
+        means[d] = float(sub.mean())
+
+    # 2. Per-orientation energy equalization (preserves |AC|/DC)
+    global_mean = float(means.mean())
+    for d in range(3):
+        scale_d = float(np.clip(global_mean / (means[d] + 1e-8), 0.5, 2.0))
+        eq_3x3[d] *= scale_d
+
+    # 3. Robust p99.95 normalization on equalized DC
+    dc_eq = eq_3x3.mean(axis=1)
+    p_hi = float(np.percentile(dc_eq, 99.95))
+    if p_hi <= 1e-8:
+        p_hi = float(eq_3x3.max()) + 1e-8
+    raw_eq_norm = np.clip(eq_3x3.reshape(9, h_lr, w_lr) / p_hi, 0.0, 1.5).astype(np.float32)
+
+    return compute_blind_demod_gated_9ch(
+        raw_eq_norm,
+        cutoff_hr=cutoff_hr,
+        gate_low=gate_low,
+        gate_span=gate_span,
+        refine_carrier=refine_carrier,
+        known_carriers_cyc_hr=known_carriers_cyc_hr,
+    )

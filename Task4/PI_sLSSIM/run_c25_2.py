@@ -114,12 +114,13 @@ def ensure_train_cache(train_pairs: list[tuple[Path, Path]], ungated: bool = Fal
         f_cache = CACHE_DIR / f"{rp.stem}_{tag}.npy"
         g_cache = CACHE_DIR / f"{gp.stem}_gt.npy"
         if g_cache.exists():
-            gt = np.load(g_cache)
+            gt = np.load(g_cache, mmap_mode="r")
         else:
             gt = load_grayscale_2d(gp)
             np.save(g_cache, gt)
+            gt = np.load(g_cache, mmap_mode="r")
         if f_cache.exists():
-            feat9 = np.load(f_cache)
+            feat9 = np.load(f_cache, mmap_mode="r")
         else:
             raw_norm = load_raw_sim_stack(rp, expected_frames=9)
             if ungated:
@@ -127,6 +128,7 @@ def ensure_train_cache(train_pairs: list[tuple[Path, Path]], ungated: bool = Fal
             else:
                 feat9, _ = compute_blind_demod_gated_9ch(raw_norm)
             np.save(f_cache, feat9)
+            feat9 = np.load(f_cache, mmap_mode="r")
         feats.append(feat9)
         gts.append(gt)
         if (i + 1) % 70 == 0 or (i + 1) == len(train_pairs):

@@ -11,14 +11,22 @@ __pycache__/
 # Generated outputs (images, plots, checkpoints)
 output/
 
-# Versioned research notes only. Generated artifacts stay outside log/.
-/log/*
-!/log/*.md
+# Internal agent / handover / dev logs & cross-exam files (keep local, do not push)
+AGENTS.md
+HANDOVER.md
+log/
+exam/
+*_PROMPT.md
+c25_2_results/
 
 # Local literature / papers
 Article/
 Articles/
-log/
+
+# Additional Task4 datasets (local only)
+datasets/Task4/BioSR_All/
+datasets/Task4/biosr4/
+datasets/Task4/val_stress/
 
 # Datasets (partitioned by Task; keep empty folder skeletons & docs via .gitkeep / README.md)
 datasets/*
