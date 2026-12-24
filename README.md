@@ -6,7 +6,48 @@
 
 ---
 
-## 一、 阶段进度
+## 一、 当前仓库架构（Repository Layout）
+
+```text
+ImageRevival/
+├── README.md                 # 项目总览、架构说明与阶段实验结果（唯一随远端同步的主文档）
+├── requirements.txt          # Python 依赖清单
+├── Venv_Check.py             # 运行环境与 CUDA/VRAM 检测
+├── Task1/                    # 传统图像处理基线（滤波去噪、Bicubic + 锐化）
+├── Task2/                    # 通用深度学习复原（CNN/、GAN/）
+├── Task3/                    # 计算显微基线（SIM 超分辨率重建）
+│   ├── sim_physics.py        # 共享 SIM 物理正演、OTF 与 TIFF I/O 工具
+│   ├── DFCAN_SIM/            # Track A: Wiener-SIM 与 DFCAN-SIM (2x)
+│   └── DL_sLSSIM/            # Track B: DL-sLSSIM (RCAN, 1x，课题组基准锚点)
+├── Task4/                    # 物理约束、因果审计与失效边界研究（C1–C28）
+│   ├── prepare_task4_dataset.py   # 双结构数据集与压力集构建
+│   ├── prepare_biotisr.py         # 外部 BioTISR 54 去重视野准备
+│   ├── prepare_c27_biosr4.py      # BioSR 全四结构（582 训练 / 34 验证）构建与物理扫描
+│   ├── physics_priors.py          # 可微光学先验、Zernike OTF 与自适应正则
+│   ├── optical_metrics.py         # 光学与贝叶斯评测指标
+│   ├── calibrate_biosr.py / phase_audit.py / pupil_fit.py
+│   └── PI_sLSSIM/                 # 确定性/贝叶斯训练评测、C23–C28 审计与绘图脚本
+│       ├── c25_demod_stem.py      # 盲移频解调门控前端 (FullStem / EqFullStem)
+│       ├── run_c25_2.py           # C25-2 三 seed 与同管线消融
+│       ├── run_c26_two_stage.py / run_c26_dfcan_1x.py
+│       ├── run_c27_biosr4.py      # C27/C28 BioSR-4 与基线超参灵敏度统一 runner
+│       ├── audit_c24_*.py / audit_c28_*.py
+│       └── plot_c26_visual.py / plot_c28_figures.py
+├── db/                       # SQLite 实验数据库与 API
+│   ├── experiment_db.py / experiments.db         # Task2
+│   └── sim_experiment_db.py / sim_experiments.db # Task3 & Task4 (Run 1–149)
+├── datasets/                 # 按 Task 严格分区（仅提交 .gitkeep 与 README.md 骨架）
+│   ├── Task1/  Task2/  Task3/
+│   └── Task4/                # train/ val/ + 本地扩展 val_stress/ BioSR_All/ biosr4/ external_biotisr/
+├── model/                    # 带时间戳的模型权重（gitignored）
+└── output/                   # 对比图、频谱图与评估 JSON（gitignored）
+```
+
+> 本地开发与交接目录（`AGENTS.md`、`HANDOVER.md`、`log/`、`exam/`、`*_PROMPT.md`、`Articles/`、`c25_2_results/`）及所有大数据集/权重/输出均已通过 `.gitignore` 排除，不会随远端仓库上传。
+
+---
+
+## 二、 阶段进度
 
 ### 1. 前期基础（已完成）
 * **Task1（传统图像处理）**：高斯 / 中值 / 双边滤波去噪（$\sigma=25$），YCbCr 2× Bicubic 插值与拉普拉斯锐化。
@@ -379,3 +420,25 @@ foreach ($term in 'c7raw','c7noise') {
 ## C20 物理引导的局部 DPR 回混
 
 [外测与消融](log/2026-12-21_Task4_C20.md) · [文献核查](log/2026-12-21_Task4_C20_literature.md) · [交叉审查任务](exam/prompt/examiner/CROSS_EXAM_PROMPT.md)。延用 Task4 的 BioTISR 目录。分组与重复样本说明见 [数据说明](datasets/Task4/README.md)。
+
+---
+
+## 三、 C23–C28 冻结结论（准备进入 C29 论文写作）
+
+- **实验规模**：`db/sim_experiments.db` 已归档 `Run 17 / 94 / 100`、`Run 122–134`（BioSR 双结构，279 训练 / 16 验证）及 `Run 136–149`（BioSR 全四结构 `biosr4`，582 训练 / 34 验证，严格细胞零泄漏），并完成外部 BioTISR 54 去重视野（All 54 / Holdout 44 / Dev 10）评测。
+- **核心复现命令**：
+  ```powershell
+  # 1. 构建 BioSR 全四结构数据集与物理扫描
+  .\.venv\Scripts\python.exe Task4/prepare_c27_biosr4.py
+
+  # 2. 运行方向均衡盲解调前端（EqFullStem）与两阶段基线
+  .\.venv\Scripts\python.exe Task4/PI_sLSSIM/run_c27_biosr4.py --arm eq_fullstem --seed 42 --clean-cache
+  .\.venv\Scripts\python.exe Task4/PI_sLSSIM/run_c27_biosr4.py --arm sim_demod_rcan --seed 42 --clean-cache
+
+  # 3. C28 只读机制审计、外部 2×2 诊断与 BioTISR 方向失衡测量
+  .\.venv\Scripts\python.exe Task4/PI_sLSSIM/audit_c28_mechanism.py
+  .\.venv\Scripts\python.exe Task4/PI_sLSSIM/audit_c28_ext_2x2.py
+  .\.venv\Scripts\python.exe Task4/PI_sLSSIM/audit_c28_biotisr_dirspread.py
+  .\.venv\Scripts\python.exe Task4/PI_sLSSIM/plot_c28_figures.py
+  ```
+- **状态**：实验阶段已冻结，定位收敛为 **深度学习 SIM 物理机制诊断与失效边界研究（C29，目标 *Optics Express* / *Biomedical Optics Express*）**。
