@@ -3,10 +3,17 @@
 # 为 DL-sLSSIM (scale=1) 提供:
 # 1. 系统共聚焦 PSF 通道生成 (与 9 帧结构光拼接为 10 通道输入)
 # 2. 共用 datasets/Task3/ 数据集时的 scale=1 视场网格对齐 (当 raw 与 gt 尺寸不同，将 9 帧双三次插值对齐至 gt 网格)
-# 3. 缺省 raw 时基于论文 Section 2.1 (Eq. 1-5) 的散射结构光前向仿真
+# 3. 缺省 raw 时的说明性占位仿真；不是对论文 Section 2.1 (Eq. 1-5) 的物理复现
+
+from pathlib import Path
 
 import cv2
 import numpy as np
+from skimage.io import imread
+
+
+VALID_INPUT_MODES = ("full9", "dc3", "confocal_avg")
+VALID_PSF_SOURCES = ("gaussian", "file", "zeros")
 
 
 def generate_confocal_psf(
@@ -14,9 +21,10 @@ def generate_confocal_psf(
     width: int,
     sigma_px: float = 2.0,
 ) -> np.ndarray:
-    """生成归一化的二维高斯共聚焦系统 PSF 图像，形状 [H, W]，范围 [0, 1]。
+    """生成供消融使用的归一化二维高斯 PSF 先验，形状 [H, W]，范围 [0, 1]。
 
-    对应论文 Fig. 3 中与 9 帧原始结构光图像拼接送入 RCAN 的第 10 通道 PSF 先验。
+    注意：这不是本项目实测的系统 PSF。旧名称保留以兼容已有检查点与实验脚本；
+    新代码应通过 ``psf_source='gaussian'`` 明确标记其合成来源。
     """
     yy = np.arange(height, dtype=np.float32) - (height - 1) / 2.0
     xx = np.arange(width, dtype=np.float32) - (width - 1) / 2.0
@@ -53,20 +61,74 @@ def align_raw_stack_to_size(
     return aligned
 
 
+def apply_input_mode(raw_stack: np.ndarray, input_mode: str = "full9") -> np.ndarray:
+    """构造 9 通道输入消融栈，不改变第 10 通道 PSF 的网络接口。
+
+    - full9: 原始 3 方向 x 3 相位帧；
+    - dc3: 每个方向的三帧均值复制到该方向三个槽位，删除组内相位差；
+    - confocal_avg: 九帧总均值复制到九个槽位，复现论文的 DL-Confocal 输入消融。
+    """
+    if input_mode not in VALID_INPUT_MODES:
+        raise ValueError(f"未知的 input_mode={input_mode!r}，可选: {VALID_INPUT_MODES}")
+    raw_stack = np.asarray(raw_stack, dtype=np.float32)
+    if raw_stack.ndim != 3 or raw_stack.shape[0] != 9:
+        raise ValueError(f"输入帧栈应为 [9, H, W]，实际为 {raw_stack.shape}")
+    if input_mode == "full9":
+        return raw_stack
+    if input_mode == "dc3":
+        groups = raw_stack.reshape(3, 3, *raw_stack.shape[1:])
+        return np.repeat(groups.mean(axis=1, dtype=np.float32), 3, axis=0)
+    avg = raw_stack.mean(axis=0, keepdims=True, dtype=np.float32)
+    return np.repeat(avg, 9, axis=0)
+
+
+def load_psf_prior(
+    path: Path,
+    target_h: int | None = None,
+    target_w: int | None = None,
+) -> np.ndarray:
+    """读取一张 PSF 先验图并归一到 [0, 1]；分辨率不同时线性缩放到目标尺寸。
+
+    调用方负责确认该文件来自受控的 datasets/Task3 目录，并最好在日志/检查点中
+    记录其来源。该函数不会把读入的图伪装成原始测量数据。
+    """
+    arr = np.asarray(imread(str(path)))
+    if arr.ndim == 3:
+        arr = arr[..., :3].mean(axis=-1) if arr.shape[-1] >= 3 else arr.mean(axis=0)
+    arr = arr.astype(np.float32)
+    vmin, vmax = float(arr.min()), float(arr.max())
+    if vmax > vmin + 1e-8:
+        arr = (arr - vmin) / (vmax - vmin)
+    else:
+        arr = np.zeros_like(arr, dtype=np.float32)
+    if target_h is not None and target_w is not None and arr.shape != (target_h, target_w):
+        arr = cv2.resize(arr, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+    return np.clip(arr, 0.0, 1.0).astype(np.float32)
+
+
 def build_slssim_input(
     raw_stack_aligned: np.ndarray,
     psf_map: np.ndarray | None = None,
     psf_sigma_px: float = 2.0,
+    input_mode: str = "full9",
+    psf_source: str = "gaussian",
 ) -> np.ndarray:
-    """将对齐后的 9 帧结构光图像与 1 通道 PSF 拼接为 [10, H, W] 网络输入。"""
-    _, h, w = raw_stack_aligned.shape
-    if psf_map is None:
-        psf = generate_confocal_psf(h, w, sigma_px=psf_sigma_px)
-    else:
+    """构造 [10, H, W] 输入：含输入消融模式的 9 通道栈 + 1 通道 PSF 先验。"""
+    if psf_source not in VALID_PSF_SOURCES:
+        raise ValueError(f"未知的 psf_source={psf_source!r}，可选: {VALID_PSF_SOURCES}")
+    proc = apply_input_mode(raw_stack_aligned, input_mode=input_mode)
+    _, h, w = proc.shape
+    if psf_source == "zeros":
+        psf = np.zeros((h, w), dtype=np.float32)
+    elif psf_map is not None:
         psf = psf_map.astype(np.float32, copy=False)
         if psf.shape != (h, w):
             psf = cv2.resize(psf, (w, h), interpolation=cv2.INTER_LINEAR)
-    return np.concatenate([raw_stack_aligned.astype(np.float32, copy=False), psf[None, ...]], axis=0)
+    elif psf_source == "gaussian":
+        psf = generate_confocal_psf(h, w, sigma_px=psf_sigma_px)
+    else:  # psf_source == "file" but caller forgot to pass the map
+        raise ValueError("psf_source='file' 时必须提供 psf_map（由 load_psf_prior 读取）。")
+    return np.concatenate([proc, psf.astype(np.float32, copy=False)[None, ...]], axis=0)
 
 
 def compute_confocal_equiv(raw_stack_aligned: np.ndarray) -> np.ndarray:
@@ -83,12 +145,12 @@ def simulate_slssim_raw_stack(
     noise_std: float = 0.015,
     seed: int | None = None,
 ) -> np.ndarray:
-    """基于论文 Section 2.1 (Eq. 1-5) 的同尺寸散射结构光共聚焦前向仿真。
+    """缺省 raw 时的教学性占位仿真，不是对论文 Eq. (1)-(5) 或工业散射过程的复现。
 
-    仅在 datasets/Task3/ 中缺少对应 raw/ 帧栈时作为后备仿真输入使用：
+    仅用于 datasets/Task3/ 中缺少对应 raw/ 帧栈时让流程可运行：
     - 3 方向 (15°, 75°, 135°) x 3 相移 (0, 2pi/3, 4pi/3)
-    - 空间缓慢变化的散射调制畸变场 S(x)
-    - 共聚焦低 NA 等效高斯 PSF 卷积 + 传感器噪声
+    - 人为的空间缓慢调制畸变与高斯模糊
+    它不含论文的反射/散射收集效率、偏振选择或点扫描结构，不能作为论文物理的验证数据。
     """
     rng = np.random.default_rng(seed)
     h, w = gt.shape

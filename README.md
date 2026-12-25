@@ -1,8 +1,6 @@
-# ImageRevival — 图像复原与结构光显微（SIM）重建学习工程
+# ImageRevival — 图像复原与结构光显微（SIM）重建研究代码库
 
-[研究版本 v1.0](log/2026-12-20_Task4_v1.md) · [交接说明](HANDOVER.md) · [工程规范](AGENTS.md) · [交叉审查](exam/README.md)
-
-本项目为个人深度学习图像复原与计算光学成像学习仓库，路线为：**传统图像处理基线（Task1）→ 通用深度学习复原（Task2）→ 结构光显微超分辨率重建（Task3）→ 物理约束与多退化鲁棒 SIM 超分辨率（Task4）**。
+本项目为图像复原与计算光学显微（SIM）超分辨率重建研究代码库，演进路线为：**传统图像处理基线（Task1）→ 通用深度学习复原（Task2）→ 结构光显微超分辨率重建（Task3）→ 物理约束、相位因果审计与失效边界研究（Task4）**。
 
 ---
 
@@ -43,7 +41,7 @@ ImageRevival/
 └── output/                   # 对比图、频谱图与评估 JSON（gitignored）
 ```
 
-> 本地开发与交接目录（`AGENTS.md`、`HANDOVER.md`、`log/`、`exam/`、`*_PROMPT.md`、`Articles/`、`c25_2_results/`）及所有大数据集/权重/输出均已通过 `.gitignore` 排除，不会随远端仓库上传。
+> 所有大数据集、模型权重（`.pth`）、中间输出图与本地开发辅助文件均已通过 `.gitignore` 排除，远端仓库仅保留可复现核心代码、实验数据库与必要目录骨架。
 
 ---
 
@@ -67,18 +65,18 @@ ImageRevival/
     4. **跨域 2×2 诊断与方向失衡实测**：外部 BioTISR 44 留出上，方向均衡（`+5.21 dB`）与相干门控（`+4.89 dB`）共同导致外部退化（双关 `+8.44 dB`）；实测 BioTISR `dir_spread_mean = 0.2780`（略高于 BioSR 微管 `0.2708`），说明外部失效源于跨域 SNR / 载频失配与 `p99.95` 重标定而非“无方向阶跃”。
   - **项目状态**：实验阶段已冻结，正式准入 **C29（深度学习 SIM 机制诊断与失效边界综述/视角论文，目标 Optics Express / Biomedical Optics Express）**。
 
-[研究日志索引](log/README.md) · [阶段报告：物理约束、论文来源与同条件实验](log/2026-12-19_Task4_physics.md)
-
 在 BioSR 的 16 个验证细胞上，Run 84 使用标定光瞳和噪声加权的实测条纹约束，PSNR 从同条件 L1 基线的 30.8443 提高至 30.9219 dB，SSIM 从 0.8495 提高至 0.8514。平均 FWHM 略有增宽，尚不能据此认定分辨率提升。下表的历史训练结果采用不同训练预算，物理约束的增益请对照 Run 17、83、84。
 
 ### 3. Task3 基线与历史 SIM 实验
-基于公开 **BioSR** 数据集（`datasets/Task3/`，共 **279 组训练 / 16 组独立验证**，含 `CCPs` 与 `Microtubules`），所有实验超参数与逐样本指标自动记录于 `db/sim_experiments.db`：
+基于公开 **BioSR** 数据集（`datasets/Task3/`，共 **279 组训练 / 16 组独立验证**，含 `CCPs` 与 `Microtubules`），逐样本指标记录于 `db/sim_experiments.db`；2026-12-24 起的新训练另在检查点与 `loss_config` 保存完整参数和数据指纹：
 
 | 模型 / 路线 | 任务设定 | 核心输入与结构 | 训练轮数 | 基准 PSNR（宽场/共聚焦） | 模型输出（PSNR / SSIM） |
 | :--- | :--- | :--- | :---: | :---: | :---: |
 | `Wiener-SIM` | 2× 传统基线 | 9 帧条纹 → Gustafsson 频域相位解调 + 维纳滤波 | — | — | 传统物理基线对照 |
 | `DFCAN-SIM` | 2× 超分 | 9 帧条纹 → `FCALayer` 频域通道注意力 + 空频 L1 损失 | 60 | `21.29 dB` | **`29.77 dB`** |
-| `DL-sLSSIM-RCAN` (Task3) | 1× 同尺寸重建 | **9 帧条纹 + 1 通道共聚焦 PSF** → `RCAN` + `L1 Loss` | 60 | `21.28 dB` | **`30.51 dB` / `0.8423`** |
+| `DL-sLSSIM-RCAN` (Task3 结构参照，历史 Run 3) | 1× 同尺寸重建 | **9 帧条纹 + 1 通道合成高斯 PSF 先验** → `RCAN` + `L1 Loss` | 60 | `21.28 dB` | **`30.51 dB` / `0.8423`** |
+| `DL-sLSSIM-RCAN` (Task3 同版重训 Run 151) | 1× 同尺寸重建 | 同上 | 60 | `21.28 dB` | **`30.68 dB` / `0.8447`** |
+| `DL-Confocal` (Task3 同协议 Run 150) | 1× 去条纹对照 | 九帧均值复制九次 + 高斯 PSF → 同 RCAN / L1 | 60 | `21.28 dB` | **`30.16 dB` / `0.7907`** |
 | `PG-Bayes-sLSSIM` (Task4) | 1× 物理引导贝叶斯 | **光学先验 + 背景分支 + CV 稀疏损失 + cSGLD (K=5)** | Run 11 + 50 | `21.28 dB` | **`31.85 dB` / `0.8959`** (`Calib-MAE=0.068`) |
 
 ### Task4 同条件复测（2026-12-19）
@@ -107,7 +105,9 @@ $base = "model/Task4/PI_sLSSIM/pg_bayes_slssim_pg_bayes_full_20261215_192916.pth
 .\.venv\Scripts\python.exe Task4/PI_sLSSIM/5_PG_Bayes_Stress_Eval.py --variant-tag pg_bg_cv
 ```
 
-> 说明：`DL-sLSSIM-RCAN` 对应论文 *Optics Express* (2026) 的算法结构复现，验证大图（`1004×1004`）采用 `256×256`（`overlap=32`）滑窗推理以适配 8 GB 显存。
+> 说明：Task3 的 `DL-sLSSIM-RCAN` 仅借鉴论文 *Optics Express* (2026) 的“9 帧原始图 + PSF → RCAN → L1”高层结构，在 BioSR 荧光 SIM 上实现独立基线；数据、PSF、训练配置与原文不同，作者 RCAN 细节也未公开，**不是论文数值、物理场景或分辨率结论的忠实复现**。大图（`1004×1004`）采用 `256×256`（`overlap=32`）滑窗推理。
+>
+> 历史 60 轮 Run 3 为 30.51 dB，默认脚本在补数据时曾选到更新的 40 轮 Run 13（30.06 dB）；因此复算历史数值要显式传 `--ckpt`。2026-12-24 已补齐 Full9 / DC3 / DL-Confocal / PSF 消融入口和来源记录，并在同一代码、数据、seed=42 与 60 轮预算下重训 Run 151（Full9，30.68 dB）和 Run 150（DL-Confocal，30.16 dB）。配对差为 +0.519 dB / +0.0540 SSIM（单 seed、16 视野；Full9 PSNR 胜 12/16、SSIM 胜 14/16），仍只是本 BioSR 实现内部的诊断，不是论文工业域结果。**后续 Task3 baseline 固定为 Run 151**；原始 Run 3 与 Run 151 的再验证差为 +0.1636 dB / +0.0023 SSIM（单训练对、16 视野，不能解释为忠实复现收益）。详见 [Task3 DL-sLSSIM 说明](Task3/DL_sLSSIM/README.md)。
 
 ---
 
@@ -121,38 +121,6 @@ $base = "model/Task4/PI_sLSSIM/pg_bayes_slssim_pg_bayes_full_20261215_192916.pth
 
 ---
 
-## 三、 仓库结构
-
-```text
-ImageRevival/
-├── Task1/                     # 传统滤波去噪与 Bicubic 锐化基线
-├── Task2/                     # 通用深度学习复原 (CNN/: SRCNN, DnCNN, RCAN; GAN/: SRGAN)
-├── Task3/                     # SIM 重建基线
-│   ├── sim_physics.py         # 共享物理正演 (OTF/条纹/噪声)、Wiener-SIM 基线与 TIFF 读取
-│   ├── DFCAN_SIM/             # 2x DFCAN-SIM 训练/推理与 BioSR 数据准备脚本
-│   └── DL_sLSSIM/             # Optics Express 2026 复现 (10通道 scale=1 RCAN 训练/推理)
-├── exam/                      # 双 Agent 交叉审查归档 (prompt/ 与 report/ 分 builder/examiner)
-├── log/                       # Markdown 研究日志与阶段报告索引
-├── Task4/                     # 物理约束 SIM 超分辨率与同条件消融
-│   ├── calibrate_biosr.py     # GT 到九帧 Raw 的有效标定
-│   ├── phase_audit.py         # 信号档位、噪声与相位诊断
-│   ├── pupil_fit.py           # Zernike 光瞳、离焦路径与实测条纹损失
-│   ├── DIAGNOSIS_DARKENING_AND_ARTIFACTS.md # 画面发暗与伪影实测核验与 Bug 修复报告
-│   ├── prepare_task4_dataset.py # NTFS 硬链接同步与低信噪比/米氏散射/Zernike像差压力集生成
-│   ├── physics_priors.py      # 耦合光学先验损失、Zernike波前像差算子与帧间能量均衡
-│   ├── optical_metrics.py     # 六维光学指标 (FWHM/谷深比/径向FFT/RSE/R²) 与复合拼图
-│   └── PI_sLSSIM/             # pi_slssim_model.py 与训练(1)/测试(2)/消融压力评测(3)脚本
-├── datasets/Task{1,2,3,4}/    # 按任务分区的数据集 (Task4 含 train/val/val_stress，已 .gitignore)
-├── model/Task{2,3,4}/         # 按任务-模型保存的时间戳权重 (.pth)
-├── output/Task{1,2,3,4}/      # 训练曲线与对比图输出 (已 .gitignore)
-├── db/                        # SQLite 实验记录 (experiments.db / sim_experiments.db)
-├── AGENTS.md                  # 工程与文件管理规范
-├── Venv_Check.py              # CUDA 与环境自检脚本
-└── requirements.txt           # 依赖清单
-```
-
----
-
 ## 四、 快速运行
 
 ```powershell
@@ -163,9 +131,10 @@ ImageRevival/
 .venv\Scripts\python.exe Task3\DFCAN_SIM\2_DFCAN_SIM_Training.py
 .venv\Scripts\python.exe Task3\DFCAN_SIM\3_DFCAN_SIM_Testing.py
 
-# Task3: DL-sLSSIM (RCAN, scale=1)
+# Task3: DL-sLSSIM 高层结构参照（RCAN, scale=1；不是论文忠实复现）
 .venv\Scripts\python.exe Task3\DL_sLSSIM\1_DL_sLSSIM_Training.py --epochs 60
-.venv\Scripts\python.exe Task3\DL_sLSSIM\2_DL_sLSSIM_Testing.py
+.venv\Scripts\python.exe Task3\DL_sLSSIM\2_DL_sLSSIM_Testing.py --ckpt model\Task3\DL_sLSSIM\slssim_rcan_20261210_144905.pth
+.venv\Scripts\python.exe Task3\DL_sLSSIM\3_DL_sLSSIM_Ablation.py
 
 # Task4: Physics-Informed & PG-Bayesian DL-sLSSIM
 .venv\Scripts\python.exe Task4\prepare_task4_dataset.py
@@ -415,11 +384,11 @@ foreach ($term in 'c7raw','c7noise') {
 
 ## C19 外部复测
 
-[实验记录](log/2026-12-21_Task4_C19.md) · [论文框架](log/2026-12-21_Task4_C19_paper.md) · [BioTISR 数据说明](datasets/Task4/README.md)。外部数据单独存放在 datasets/Task4/external_biotisr/，未用于训练。
+[BioTISR 数据说明](datasets/Task4/README.md)。外部数据单独存放在 `datasets/Task4/external_biotisr/`，未用于训练。
 
 ## C20 物理引导的局部 DPR 回混
 
-[外测与消融](log/2026-12-21_Task4_C20.md) · [文献核查](log/2026-12-21_Task4_C20_literature.md) · [交叉审查任务](exam/prompt/examiner/CROSS_EXAM_PROMPT.md)。延用 Task4 的 BioTISR 目录。分组与重复样本说明见 [数据说明](datasets/Task4/README.md)。
+延用 Task4 的 BioTISR 目录，分组与重复样本说明见 [数据说明](datasets/Task4/README.md)。
 
 ---
 

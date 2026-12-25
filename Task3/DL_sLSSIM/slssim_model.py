@@ -105,8 +105,27 @@ class DLsLSSIM_RCAN(nn.Module):
         return self.tail(res)
 
 
-def find_latest_slssim_checkpoint(model_dir: Path) -> Path | None:
-    """在根目录 model/ 中查找最新的 DL-sLSSIM RCAN 权重文件（按修改时间降序）。"""
+def checkpoint_input_mode(checkpoint: dict) -> str:
+    """读取检查点的输入模式；旧检查点按 full9 处理。"""
+    return str(checkpoint.get("input_mode") or "full9")
+
+
+def checkpoint_psf_source(checkpoint: dict) -> str:
+    """读取检查点的 PSF 来源；旧检查点使用未标来源的合成高斯。"""
+    return str(checkpoint.get("psf_source") or "gaussian")
+
+
+def find_latest_slssim_checkpoint(
+    model_dir: Path,
+    input_mode: str | None = None,
+    psf_source: str | None = None,
+) -> Path | None:
+    """查找最新的 DL-sLSSIM 权重；可按检查点内记录的输入模式和 PSF 来源筛选。
+
+    旧检查点缺少 ``input_mode``/``psf_source`` 字段时分别视作
+    ``full9``/``gaussian``。按 mtime 降序返回首个匹配文件；读取元数据失败的文件
+    会被跳过，而不是被误当作可加载权重。
+    """
     if not model_dir.exists():
         return None
     candidates = sorted(
@@ -114,4 +133,14 @@ def find_latest_slssim_checkpoint(model_dir: Path) -> Path | None:
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
-    return candidates[0] if candidates else None
+    for path in candidates:
+        try:
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        except (RuntimeError, ValueError, OSError):
+            continue
+        if input_mode is not None and checkpoint_input_mode(checkpoint) != input_mode:
+            continue
+        if psf_source is not None and checkpoint_psf_source(checkpoint) != psf_source:
+            continue
+        return path
+    return None

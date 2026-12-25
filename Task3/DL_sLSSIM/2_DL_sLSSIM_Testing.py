@@ -20,12 +20,19 @@ PROJECT_ROOT = SCRIPT_PATH.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from Task3.DL_sLSSIM.slssim_model import DLsLSSIM_RCAN, find_latest_slssim_checkpoint
+from Task3.DL_sLSSIM.slssim_model import (
+    DLsLSSIM_RCAN,
+    checkpoint_input_mode,
+    checkpoint_psf_source,
+    find_latest_slssim_checkpoint,
+)
+from Task3.DL_sLSSIM.slssim_infer import predict_full_image_tiled as infer_tiled
 from Task3.DL_sLSSIM.slssim_physics import (
+    VALID_INPUT_MODES,
+    VALID_PSF_SOURCES,
     align_raw_stack_to_size,
-    build_slssim_input,
     compute_confocal_equiv,
-    generate_confocal_psf,
+    load_psf_prior,
     simulate_slssim_raw_stack,
 )
 from Task3.sim_physics import (
@@ -35,54 +42,36 @@ from Task3.sim_physics import (
 )
 
 
-@torch.no_grad()
-def infer_tiled(
-    model: DLsLSSIM_RCAN,
-    raw_stack_aligned: np.ndarray,
-    device: torch.device,
-    psf_sigma_px: float = 2.0,
-    tile_size: int = 256,
-    overlap: int = 32,
-) -> np.ndarray:
-    model.eval()
-    _, h, w = raw_stack_aligned.shape
-    if h <= tile_size and w <= tile_size:
-        inp = build_slssim_input(raw_stack_aligned, psf_sigma_px=psf_sigma_px)
-        pred = model(torch.from_numpy(inp[None, ...]).to(device)).squeeze(0).squeeze(0).float().cpu().numpy()
-        return np.clip(pred, 0.0, 1.0).astype(np.float32)
-
-    psf_tile = generate_confocal_psf(tile_size, tile_size, sigma_px=psf_sigma_px)
-    out_sum = np.zeros((h, w), dtype=np.float32)
-    weight_sum = np.zeros((h, w), dtype=np.float32)
-    step = max(1, tile_size - overlap)
-
-    ys = list(range(0, max(1, h - tile_size + 1), step))
-    if ys[-1] + tile_size < h:
-        ys.append(max(0, h - tile_size))
-    xs = list(range(0, max(1, w - tile_size + 1), step))
-    if xs[-1] + tile_size < w:
-        xs.append(max(0, w - tile_size))
-
-    for y in ys:
-        y2 = min(y + tile_size, h)
-        for x in xs:
-            x2 = min(x + tile_size, w)
-            tile_raw = raw_stack_aligned[:, y:y2, x:x2]
-            th, tw = y2 - y, x2 - x
-            psf_cur = psf_tile if (th == tile_size and tw == tile_size) else generate_confocal_psf(th, tw, psf_sigma_px)
-            inp = build_slssim_input(tile_raw, psf_map=psf_cur)
-            pred_tile = model(torch.from_numpy(inp[None, ...]).to(device)).squeeze(0).squeeze(0).float().cpu().numpy()
-            out_sum[y:y2, x:x2] += pred_tile
-            weight_sum[y:y2, x:x2] += 1.0
-
-    return np.clip(out_sum / np.maximum(weight_sum, 1.0), 0.0, 1.0).astype(np.float32)
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Task3 DL-sLSSIM (RCAN, scale=1) 独立推理脚本")
-    parser.add_argument("--ckpt", type=str, default="", help="指定权重路径（默认自动加载 model/Task3/DL_sLSSIM/ 下最新 slssim_rcan_*.pth）")
+    parser.add_argument("--ckpt", type=str, default="", help="指定权重路径；默认按 --input-mode/--psf-source 自动选择最新匹配主检查点")
+    parser.add_argument(
+        "--input-mode",
+        type=str,
+        default="full9",
+        choices=VALID_INPUT_MODES,
+        help="自动选权重时的输入模式筛选；显式 --ckpt 时以检查点记录为准",
+    )
+    parser.add_argument(
+        "--psf-source",
+        type=str,
+        default="gaussian",
+        choices=VALID_PSF_SOURCES,
+        help="自动选权重时的 PSF 来源筛选；显式 --ckpt 时以检查点记录为准",
+    )
     parser.add_argument("--max-samples", type=int, default=8, help="最多推理并输出对比图的样本数 (默认 8)")
     return parser.parse_args()
+
+
+def resolve_task3_psf_file(path_str: str) -> Path:
+    path = Path(path_str)
+    path = path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+    allowed_root = (PROJECT_ROOT / "datasets" / "Task3").resolve()
+    if not path.is_relative_to(allowed_root):
+        raise ValueError(f"PSF 文件必须位于 {allowed_root} 内，实际为 {path}")
+    if not path.is_file():
+        raise FileNotFoundError(f"PSF 文件不存在: {path}")
+    return path
 
 
 def main() -> None:
@@ -93,7 +82,11 @@ def main() -> None:
     output_dir = PROJECT_ROOT / "output" / "Task3" / "DL_sLSSIM" / SCRIPT_PATH.stem
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    ckpt_path = Path(args.ckpt) if args.ckpt else find_latest_slssim_checkpoint(model_dir)
+    ckpt_path = (
+        Path(args.ckpt)
+        if args.ckpt
+        else find_latest_slssim_checkpoint(model_dir, args.input_mode, args.psf_source)
+    )
     if ckpt_path is None or not ckpt_path.exists():
         raise FileNotFoundError(
             f"未在 {model_dir} 找到 slssim_rcan_*.pth 权重文件，请先运行 1_DL_sLSSIM_Training.py。"
@@ -106,18 +99,35 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
     psf_sigma = float(ckpt.get("psf_sigma", 2.0))
+    input_mode = checkpoint_input_mode(ckpt)
+    psf_source = checkpoint_psf_source(ckpt)
+    psf_file: Path | None = None
+    if psf_source == "file":
+        psf_file_str = str(ckpt.get("psf_file", ""))
+        if not psf_file_str:
+            raise ValueError(f"检查点 {ckpt_path.name} 标记 psf_source=file 但没有 psf_file 路径。")
+        psf_file = resolve_task3_psf_file(psf_file_str)
 
     model = DLsLSSIM_RCAN(
         in_channels=int(ckpt.get("in_channels", 10)),
         out_channels=int(ckpt.get("out_channels", 1)),
         features=int(ckpt.get("features", 64)),
+        reduction=int(ckpt.get("reduction", 16)),
         num_groups=int(ckpt.get("num_groups", 5)),
         num_rcab=int(ckpt.get("num_rcab", 6)),
     ).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
 
-    print(f"已加载权重: {ckpt_path.name} | Device: {device} | scale=1 | psf_sigma={psf_sigma}")
+    short_label = (
+        "DL-sLSSIM (RCAN)"
+        if input_mode == "full9" and psf_source == "gaussian"
+        else f"Task3 RCAN ({input_mode}, PSF={psf_source})"
+    )
+    print(
+        f"已加载权重: {ckpt_path.name} | Device: {device} | scale=1 | psf_sigma={psf_sigma} | "
+        f"input={input_mode} | psf={psf_source}"
+    )
 
     psnr_list: list[float] = []
     ssim_list: list[float] = []
@@ -131,7 +141,20 @@ def main() -> None:
             raw_aligned = simulate_slssim_raw_stack(gt, psf_sigma_px=psf_sigma, seed=100 + idx)
 
         confocal_equiv = compute_confocal_equiv(raw_aligned)
-        pred = infer_tiled(model, raw_aligned, device=device, psf_sigma_px=psf_sigma)
+        psf_map = (
+            load_psf_prior(psf_file, gt.shape[0], gt.shape[1])
+            if psf_file is not None
+            else None
+        )
+        pred = infer_tiled(
+            model,
+            raw_aligned,
+            device=device,
+            psf_sigma_px=psf_sigma,
+            input_mode=input_mode,
+            psf_source=psf_source,
+            psf_map=psf_map,
+        )
 
         wf_psnr = float(psnr(gt, confocal_equiv, data_range=1.0))
         wf_ssim = float(ssim(gt, confocal_equiv, data_range=1.0))
@@ -143,7 +166,7 @@ def main() -> None:
         ssim_list.append(m_ssim)
         print(
             f"[{gt_path.name}] Confocal Equiv: {wf_psnr:.2f} dB / {wf_ssim:.4f} -> "
-            f"DL-sLSSIM (RCAN): {m_psnr:.2f} dB / {m_ssim:.4f} (NRMSE: {m_nrmse:.4f})"
+            f"{short_label}: {m_psnr:.2f} dB / {m_ssim:.4f} (NRMSE: {m_nrmse:.4f})"
         )
 
         vmax_full = max(0.30, min(1.0, float(np.percentile(gt, 99.9)) * 1.15))
@@ -151,7 +174,7 @@ def main() -> None:
         panels = [
             ("Raw SIM Frame #1", raw_aligned[0]),
             (f"Low-NA Confocal Equiv\nPSNR: {wf_psnr:.2f} dB | SSIM: {wf_ssim:.4f}", confocal_equiv),
-            (f"DL-sLSSIM (RCAN, 1x)\nPSNR: {m_psnr:.2f} dB | SSIM: {m_ssim:.4f}", pred),
+            (f"{short_label}, 1x\nPSNR: {m_psnr:.2f} dB | SSIM: {m_ssim:.4f}", pred),
             ("Ground Truth (High-NA)", gt),
         ]
         for p_idx, (ax_i, (title, img)) in enumerate(zip(axes, panels)):
