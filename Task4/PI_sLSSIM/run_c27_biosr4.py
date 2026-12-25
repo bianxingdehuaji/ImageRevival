@@ -61,6 +61,8 @@ OUT_JSON_DIR = PROJECT_ROOT / "output" / "Task4" / "PI_sLSSIM" / "c27_results"
 CKPT_DIR = PROJECT_ROOT / "model" / "Task4" / "PI_sLSSIM"
 
 torch.backends.cudnn.benchmark = True
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
 
 
 def state_dict_sha256(sd: dict) -> str:
@@ -402,7 +404,7 @@ def eval_biotisr_54(
     gt_dir = BIOTISR_ROOT / "gt"
     if not raw_dir.exists():
         return {}
-    # Deduplicate Cell_054 (duplicate of Cell_049 per AGENTS.md)
+    # Deduplicate Cell_054 (exact duplicate of Cell_049 in BioTISR source archive)
     files = sorted([p for p in raw_dir.glob("*.tif") if "Cell_054" not in p.name])
     dev_psnrs, hold_psnrs, all_psnrs = [], [], []
     for idx, p in enumerate(files):

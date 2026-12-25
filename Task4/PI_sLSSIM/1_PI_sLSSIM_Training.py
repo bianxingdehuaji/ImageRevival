@@ -5,7 +5,7 @@
 # - Huang et al., Nature Biotechnology 36, 2018 (Hessian-SIM 二阶连续性先验)
 # - Zhao et al., Nature Biotechnology 40, 2022 (Sparse-SIM 低频雾霾分离 + 重加权稀疏 + 非负约束 + SQUIRREL 回卷校验)
 #
-# 严格工程规范 (AGENTS.md):
+# 工程与目录规范:
 # 1. 仅读取 datasets/Task4/{train,val}；
 # 2. 权重带时间戳保存至 model/Task4/PI_sLSSIM/pi_slssim_<variant>_YYYYMMDD_HHMMSS.pth；
 # 3. 输出目录 output/Task4/PI_sLSSIM/1_PI_sLSSIM_Training/ 仅保存 training_loss_curve.png 与 *_comparison.png；

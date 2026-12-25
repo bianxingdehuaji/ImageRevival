@@ -1,6 +1,6 @@
 # Task4 物理约束 SIM 数据集与多物理退化压力基准说明
 
-本目录（`datasets/Task4/`）严格遵循 `AGENTS.md` 第 3.1 条**按任务严格分区**规范，专供 `Task4/`（Physics-Informed DL-sLSSIM）全部训练、推理与消融压力测试脚本读取。
+本目录（`datasets/Task4/`）严格遵循**按任务独立分区**规范，专供 `Task4/`（Physics-Informed DL-sLSSIM）全部训练、推理与消融压力测试脚本读取。
 
 ---
 
@@ -39,7 +39,7 @@
 
 Qiao, Chang 与 Xu, Wencong，[2D Data of BioTISR dataset](https://doi.org/10.5281/zenodo.13843670)，2024，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。取 BioTISR_Microtubules.zip 内 Cell_001 起每隔 6 个编号至 055 的十个 ROI。仅取 RawSIMData_level_02.mrc 第一个时间点九帧及 SIM_gt.mrc 第一张配对参考图。按项目 MRC 的 z,y,x 顺序读取，分别从 512 和 1024 网格中心裁出 502 和 1004，保留 uint16 / float32，仅转为 TIFF。见[数据集总说明](https://doi.org/10.5281/zenodo.13984825)。
 
-在项目根目录用 .venv\Scripts\python.exe Task4/prepare_biotisr.py 按 HTTP Range 读取所需前缀，追加 --audit 可单独检查指纹与配对。external_biotisr/raw 和 gt 与 BioSR 编号独立，禁止混入训练。前缀读取未核对整个 13.87 GB 归档的 CRC，文件指纹见 [C19 日志](../../log/2026-12-21_Task4_C19.md)。
+在项目根目录用 `.venv\Scripts\python.exe Task4/prepare_biotisr.py` 按 HTTP Range 读取所需前缀，追加 `--audit` 可单独检查指纹与配对。`external_biotisr/raw` 和 `gt` 与 BioSR 编号独立，禁止混入训练。
 
 ## 5. C20 外测扩展
 

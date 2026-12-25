@@ -17,8 +17,16 @@ AGENTS.md
 HANDOVER.md
 log/
 exam/
+report/
 *_PROMPT.md
 c25_2_results/
+Task4/AGENT_HANDOFF.md
+Task4/PRD.md
+Task4/DIAGNOSIS_DARKENING_AND_ARTIFACTS.md
+Task4/PI_sLSSIM/audit_c25_cross_exam.py
+Task4/PI_sLSSIM/report_c25_cross_exam.py
+Task4/PI_sLSSIM/audit_c27_oe*.py
+Task4/PI_sLSSIM/audit_c28_oe.py
 
 # Local literature / papers
 Article/

@@ -2,7 +2,7 @@
 (seed=42, 60 epochs, 512 patches/ep, 128px, batch 8, L1 loss — exact same training recipe
 as Run 17 Full9 and Run 122 DC3).
 
-Complies strictly with AGENTS.md:
+Engineering conventions:
 - Reads only datasets/Task4/{train,val}
 - Saves timestamped self-describing checkpoint to model/Task4/PI_sLSSIM/
 - Logs run and per-sample val metrics to db/sim_experiments.db

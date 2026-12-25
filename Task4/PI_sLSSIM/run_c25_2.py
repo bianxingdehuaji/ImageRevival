@@ -7,7 +7,7 @@
            - c25_2_ablate_no_gate_s42 (gate_low=-1.0, gate_span=1e-6 -> g_d === 1.0)
            - c25_2_ctrl_dc3_hr_s42    (DC3 repeated 3x on exact same HR crop & batch stream)
 
-Complies strictly with AGENTS.md and pre-registration log/2026-12-22_Task4_C25_2_protocol.md:
+Engineering & reproducibility protocol:
 - Never modifies historical runs or weights; new models saved with timestamps under model/Task4/PI_sLSSIM/
 - Explicitly logs scale=1, lr=1e-4, num_frames=9, epochs=60 + full training_args & hashes
 - Uses deterministic zlib.crc32 seeds for C24-4

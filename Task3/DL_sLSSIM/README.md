@@ -1,6 +1,6 @@
 # Task3 · DL-sLSSIM 高层结构参照基线
 
-> **定位纠正**：这里不是 Du 等 *Optics Express* 2026 的忠实复现。论文没有公开 RCAN 深度、通道数、训练配方，也没有提供本项目使用的 BioSR/工业数据。本目录是在 BioSR 上实现的“9 帧 + 1 个 PSF 先验 → RCAN → L1”高层结构参照；结果和负结论只能限定到本实现。审查依据见 [2026-12-24 复现审查](../../log/2026-12-24_Task3_DL-sLSSIM_reproduction_audit.md)。
+> **定位说明**：这里不是 Du 等 *Optics Express* 2026 的忠实复现。论文没有公开 RCAN 深度、通道数、训练配方，也没有提供本项目使用的 BioSR/工业数据。本目录是在 BioSR 上实现的“9 帧 + 1 个 PSF 先验 → RCAN → L1”高层结构参照；结果和负结论只能限定到本实现。
 
 ## 已补齐的对照
 
@@ -28,12 +28,12 @@ PSF 第 10 通道现在显式记录来源：
 
 | Run | 输入 | 检查点 | PSNR / SSIM |
 |---|---|---|---:|
-| 151 | Full9 | [slssim_rcan_task3_full9_ref_60ep_20261224_232216.pth](../../model/Task3/DL_sLSSIM/slssim_rcan_task3_full9_ref_60ep_20261224_232216.pth) | **30.6771 dB / 0.8447** |
-| 150 | DL-Confocal `confocal_avg` | [slssim_rcan_task3_dlconfocal_60ep_20261224_230141.pth](../../model/Task3/DL_sLSSIM/slssim_rcan_task3_dlconfocal_60ep_20261224_230141.pth) | **30.1580 dB / 0.7907** |
+| 151 | Full9 | `model/Task3/DL_sLSSIM/slssim_rcan_task3_full9_ref_60ep_20261224_232216.pth` | **30.6771 dB / 0.8447** |
+| 150 | DL-Confocal `confocal_avg` | `model/Task3/DL_sLSSIM/slssim_rcan_task3_dlconfocal_60ep_20261224_230141.pth` | **30.1580 dB / 0.7907** |
 
 配对差（Full9 − DL-Confocal）：PSNR `+0.5191 dB`，SSIM `+0.0540`；16 视野中 Full9 的 PSNR 更好 12/16、SSIM 更好 14/16。这是单 seed、16 视野结果，不是多 seed 推断，也不构成论文分辨率结论。当前不带 `--ckpt` 自动选到的是新的 Full9 Run 151；历史 Run 3（30.51 dB）和更早的 40 轮检查点仍需显式指定。
 
-2026-12-24 再验证将 **Run 151 固定为后续 Task3 baseline**；原始 Run 3 → Run 151 的配对差仅 `+0.1636 dB / +0.0023 SSIM`，属于同结构不同运行的差异，不是忠实复现收益。复算脚本和口径见 [4_DL_sLSSIM_Compare.py](4_DL_sLSSIM_Compare.py) 与 [baseline 再验证报告](../../log/2026-12-24_Task3_DL-sLSSIM_baseline_check.md)。
+2026-12-24 再验证将 **Run 151 固定为后续 Task3 baseline**；原始 Run 3 → Run 151 的配对差仅 `+0.1636 dB / +0.0023 SSIM`，属于同结构不同运行的差异，不是忠实复现收益。复算脚本见 [4_DL_sLSSIM_Compare.py](4_DL_sLSSIM_Compare.py)。
 
 ## 仍不能补齐的部分
 

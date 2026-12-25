@@ -1,5 +1,5 @@
 # Task4 数据集零拷贝构建与物理退化压力测试集生成脚本
-# 遵循 AGENTS.md 第 3.1 条严格分区规范：Task4 训练/测试脚本在运行期只读取 datasets/Task4/。
+# 遵循按任务独立分区规范：Task4 训练/测试脚本在运行期只读取 datasets/Task4/。
 # 本一次性准备脚本负责：
 # 1. 将 datasets/Task3/{train,val}/{raw,gt} 通过 NTFS 硬链接 (os.link) 同步至 datasets/Task4/{train,val}（零额外磁盘占用）；
 # 2. 基于独立验证细胞 (val, 16 组) 构建四组对标 Articles/ 文献的受控压力测试集 datasets/Task4/val_stress/：
