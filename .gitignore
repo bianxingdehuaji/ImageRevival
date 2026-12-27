@@ -8,9 +8,39 @@ __pycache__/
 *.py[cod]
 *$py.class
 torchinductor_*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+*.egg-info/
+.env
+.env.*
+!.env.example
+*.tmp
+*.pem
+*.key
 
 # Generated outputs (images, plots, checkpoints)
 output/
+*.pt
+*.ckpt
+*.safetensors
+*.onnx
+*.npz
+/model/**
+!/model/**/
+!/model/**/.gitkeep
+!/model/README.md
+
+# Version the two research databases, never SQLite locks or scratch copies.
+/db/*.db
+!/db/experiments.db
+!/db/sim_experiments.db
+*.db-wal
+*.db-shm
+*.db-journal
+/db/*.db.bak*
+/db/*.sqlite*
 
 # Internal agent / handover / dev logs & cross-exam files (keep local, do not push)
 AGENTS.md
@@ -103,3 +133,8 @@ datasets/Task4/external_biotisr/
 
 # BioTISR C19/C20 source archive, if cached manually
 BioTISR_Microtubules.zip
+
+# Local third-party sources and isolated optional dependencies
+/Task5/external/
+/Task5/vendor/
+/datasets/Task4/external_c38/

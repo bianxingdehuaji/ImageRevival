@@ -44,3 +44,8 @@ Qiao, Chang 与 Xu, Wencong，[2D Data of BioTISR dataset](https://doi.org/10.52
 ## 5. C20 外测扩展
 
 复用上节来源和预处理。.venv\Scripts\python.exe Task4/prepare_biotisr.py --holdout 获取其余唯一视野。049 已用于 C19，054 的 raw 与 gt 均与 049 完全相同，源归档 level_02 和 GT 的 CRC32 也分别相同。首批下载保留 054 作为重复证据，重新准备数据时自动跳过。C20 的 44 个新视野为 001–055 去除上节 10 个编号及 054。它们已经用于外测，之后再用需要标为重复评价。
+
+
+### C38 frozen transfer
+
+[BioTISR 2D](https://zenodo.org/records/13843670), CCPs and Lysosomes, Cell 001 to 045 in steps of four, t1 level 02, crops 5 LR / 10 HR per side. Run Task4/prepare_c38_external.py to populate external_c38/{raw,gt}. Evaluation only.

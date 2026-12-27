@@ -48,6 +48,7 @@ from Task3.sim_physics import build_circular_otf, fourier_upsample_2x
 from Task4.PI_sLSSIM.c25_demod_stem import (
     DEFAULT_CARRIERS_CYC_PER_HR,
     _blind_estimate_direction,
+    compute_adapt_blind_demod_9ch,
     compute_blind_demod_gated_9ch,
     compute_eq_blind_demod_gated_9ch,
 )
@@ -189,6 +190,9 @@ def compute_arm_hr_feature(
         return feat.astype(np.float32)
     elif arm == "eq_fullstem":
         feat, _ = compute_eq_blind_demod_gated_9ch(raw_u16.astype(np.float32))
+        return feat.astype(np.float32)
+    elif arm == "adapt_stem":
+        feat, _ = compute_adapt_blind_demod_9ch(raw_u16.astype(np.float32))
         return feat.astype(np.float32)
     elif arm == "sim_demod_rcan":
         rec = sim_demod_generic(raw_u16, cutoff_hr=cutoff_hr, wiener_w=wiener_w, z_mod=z_mod)
@@ -433,7 +437,7 @@ def eval_biotisr_54(
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--arm", type=str, required=True, choices=["full9", "dfcan_1x", "sim_demod_rcan", "fullstem", "eq_fullstem"])
+    parser.add_argument("--arm", type=str, required=True, choices=["full9", "dfcan_1x", "sim_demod_rcan", "fullstem", "eq_fullstem", "adapt_stem"])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--cutoff-hr", type=float, default=0.19)

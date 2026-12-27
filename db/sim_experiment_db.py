@@ -1,6 +1,7 @@
 # Task3 / Task4 结构光显微超分辨率 (SIM) 独立实验数据库 (SQLite3)
 # 独立于 Task2 自然图像数据库，记录 SIM 多帧光学超分实验配置、物理约束权重、多测试集切片以及 PSNR/SSIM/NRMSE/FWHM/RSE 指标。
 
+import argparse
 from datetime import datetime
 from pathlib import Path
 import sqlite3
@@ -87,6 +88,16 @@ def log_sim_run(
     loss_config: str = "",
     db_path: Path = SIM_DB_PATH,
 ) -> int:
+    """记录一条 SIM 实验 run 到 sim_runs 表并返回 run_id。
+
+    新实验入库规范：
+    - 非训练/纯评估 run 应在 ``loss_config`` 中注明 ``run_type=eval_only``
+      （训练 run 注明 ``run_type=train``）。
+    - 新实验的光学指标（``squirrel_rse``、``model_fwhm_px``、``gt_fwhm_px``）
+      应尽量通过 :func:`log_sim_metric` 与像素指标（``model_psnr``、``model_ssim``）
+      同步入库，不要只写在 Markdown 报告里。
+    - 废稿/勘误只允许写入 ``sim_run_corrections`` 表，禁止 ``DELETE`` 或覆写历史行。
+    """
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_sim_connection(db_path) as conn:
         cur = conn.execute(
@@ -118,6 +129,15 @@ def log_sim_metric(
     calib_mae: float | None = None,
     db_path: Path = SIM_DB_PATH,
 ) -> None:
+    """记录单样本评估指标到 sim_metrics 表。
+
+    新实验入库规范：
+    - 光学指标（``squirrel_rse``、``model_fwhm_px``、``gt_fwhm_px``）应尽量与像素指标
+      （``model_psnr``、``model_ssim``）同步入库，不要只写在 Markdown 报告里。
+    - 对应 run 若为非训练/纯评估，应在 ``sim_runs.loss_config`` 中注明 ``run_type=eval_only``
+      （训练 run 为 ``run_type=train``）。
+    - 废稿/勘误只允许写入 ``sim_run_corrections`` 表，禁止 ``DELETE`` 或覆写历史行。
+    """
     with get_sim_connection(db_path) as conn:
         conn.execute(
             """
@@ -146,31 +166,229 @@ def log_sim_metric(
         )
 
 
-if __name__ == "__main__":
-    init_sim_db()
-    print(f"SIM 实验数据库已就绪: {SIM_DB_PATH}")
-    with get_sim_connection() as conn:
-        rows = conn.execute(
+def log_sim_correction(
+    run_id: int,
+    field: str,
+    original_value: str | None,
+    corrected_value: str,
+    reason: str,
+    evidence_script: str,
+    db_path: Path = SIM_DB_PATH,
+) -> int:
+    """向 sim_run_corrections 表追加一条勘误/废稿说明（禁止 DELETE 或覆写历史行）。"""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_sim_connection(db_path) as conn:
+        conn.execute(
             """
-            SELECT r.run_id,
-                   COALESCE(r.task_tag, 'Task3') AS task_tag,
-                   r.model_name,
-                   r.epochs,
-                   COALESCE(m.eval_split, 'val') AS eval_split,
-                   COUNT(m.metric_id) AS n_samples,
-                   ROUND(AVG(m.widefield_psnr), 2) AS avg_wf_psnr,
-                   ROUND(AVG(m.model_psnr), 2) AS avg_dl_psnr,
-                   ROUND(AVG(m.model_ssim), 4) AS avg_dl_ssim,
-                   ROUND(AVG(m.model_fwhm_px), 2) AS avg_fwhm_px,
-                   ROUND(AVG(m.squirrel_rse), 4) AS avg_rse,
-                   ROUND(AVG(m.fg_aleau), 4) AS avg_fg_aleau,
-                   ROUND(AVG(m.fg_episu), 5) AS avg_fg_episu,
-                   ROUND(AVG(m.calib_mae), 4) AS avg_calib_mae
-            FROM sim_runs r
-            LEFT JOIN sim_metrics m ON r.run_id = m.run_id
-            GROUP BY r.run_id, COALESCE(m.eval_split, 'val')
-            ORDER BY r.run_id ASC
+            CREATE TABLE IF NOT EXISTS sim_run_corrections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id INTEGER NOT NULL,
+                field TEXT NOT NULL,
+                original_value TEXT,
+                corrected_value TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                evidence_script TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO sim_run_corrections (
+                run_id, field, original_value, corrected_value, reason, evidence_script, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (run_id, field, original_value, corrected_value, reason, evidence_script, now),
+        )
+        return int(cur.lastrowid)
+
+
+def audit_sim_db(db_path: Path = SIM_DB_PATH, recent_limit: int = 10) -> dict:
+    """以严格只读模式 (mode=ro) 审计 sim_experiments.db 的完整性与指标覆盖率。"""
+    resolved = Path(db_path).resolve()
+    uri = f"{resolved.as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        total_runs = conn.execute("SELECT COUNT(*) AS cnt FROM sim_runs").fetchone()["cnt"]
+
+        runs_without_metrics = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT r.run_id,
+                       COALESCE(r.task_tag, 'Task3') AS task_tag,
+                       r.model_name,
+                       r.created_at
+                FROM sim_runs r
+                LEFT JOIN sim_metrics m ON r.run_id = m.run_id
+                GROUP BY r.run_id
+                HAVING COUNT(m.metric_id) = 0
+                ORDER BY r.run_id ASC
+                """
+            ).fetchall()
+        ]
+
+        # 读取 sim_run_corrections 中的状态标记（若表存在）
+        corrected_status = {}
+        has_corr = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sim_run_corrections'"
+        ).fetchone()
+        if has_corr:
+            for r in conn.execute(
+                "SELECT run_id, corrected_value FROM sim_run_corrections WHERE field = 'status'"
+            ).fetchall():
+                corrected_status[r["run_id"]] = r["corrected_value"]
+
+        null_meta_rows = conn.execute(
+            """
+            SELECT run_id, epochs, best_loss, ckpt_path
+            FROM sim_runs
+            WHERE best_loss IS NULL OR ckpt_path IS NULL
             """
         ).fetchall()
-        for r in rows:
-            print(" ", dict(r))
+        null_meta_eval_only = [r["run_id"] for r in null_meta_rows if r["epochs"] == 0]
+        null_meta_train = [r["run_id"] for r in null_meta_rows if r["epochs"] != 0]
+
+        tag_coverage = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT COALESCE(r.task_tag, 'Task3') AS task_tag,
+                       COUNT(DISTINCT r.run_id) AS n_runs,
+                       COUNT(m.metric_id) AS n_metrics,
+                       SUM(CASE WHEN m.model_psnr IS NOT NULL THEN 1 ELSE 0 END) AS n_psnr,
+                       SUM(CASE WHEN m.model_ssim IS NOT NULL THEN 1 ELSE 0 END) AS n_ssim,
+                       SUM(CASE WHEN m.squirrel_rse IS NOT NULL THEN 1 ELSE 0 END) AS n_rse,
+                       SUM(CASE WHEN m.model_fwhm_px IS NOT NULL THEN 1 ELSE 0 END) AS n_fwhm
+                FROM sim_runs r
+                LEFT JOIN sim_metrics m ON r.run_id = m.run_id
+                GROUP BY COALESCE(r.task_tag, 'Task3')
+                ORDER BY task_tag ASC
+                """
+            ).fetchall()
+        ]
+
+        recent_runs = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT r.run_id,
+                       COALESCE(r.task_tag, 'Task3') AS task_tag,
+                       r.model_name,
+                       r.created_at,
+                       COALESCE(r.loss_config, '') AS loss_config,
+                       COUNT(m.metric_id) AS n_metrics,
+                       SUM(CASE WHEN m.model_psnr IS NOT NULL THEN 1 ELSE 0 END) AS n_psnr,
+                       SUM(CASE WHEN m.model_ssim IS NOT NULL THEN 1 ELSE 0 END) AS n_ssim,
+                       SUM(CASE WHEN m.squirrel_rse IS NOT NULL THEN 1 ELSE 0 END) AS n_rse,
+                       SUM(CASE WHEN m.model_fwhm_px IS NOT NULL THEN 1 ELSE 0 END) AS n_fwhm
+                FROM sim_runs r
+                LEFT JOIN sim_metrics m ON r.run_id = m.run_id
+                GROUP BY r.run_id
+                ORDER BY r.run_id DESC
+                LIMIT ?
+                """,
+                (recent_limit,),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+    def _pct(num: int, den: int) -> str:
+        return f"{(100.0 * num / den):5.1f}%" if den > 0 else "  N/A"
+
+    print(f"=== SIM DB 只读审计报告 (mode=ro) ===")
+    print(f"DB 路径: {resolved}")
+    print(f"总 run 数: {total_runs}")
+    untracked_empty = [r for r in runs_without_metrics if r["run_id"] not in corrected_status]
+    tracked_empty = [r for r in runs_without_metrics if r["run_id"] in corrected_status]
+    print(
+        f"无 metrics 的 run 数: {len(runs_without_metrics)} "
+        f"(已登记废稿/历史空壳: {len(tracked_empty)}, 未登记异常: {len(untracked_empty)})"
+    )
+    if tracked_empty:
+        for r in tracked_empty:
+            st = corrected_status[r["run_id"]]
+            print(
+                f"  - [已登记:{st}] run_id={r['run_id']} | task_tag={r['task_tag']} | "
+                f"model={r['model_name']} | created_at={r['created_at']}"
+            )
+    if untracked_empty:
+        for r in untracked_empty:
+            print(
+                f"  - [未登记] run_id={r['run_id']} | task_tag={r['task_tag']} | "
+                f"model={r['model_name']} | created_at={r['created_at']}"
+            )
+    print(
+        f"best_loss / ckpt_path 为空的 run 数: {len(null_meta_rows)} "
+        f"(eval_only epochs=0: {len(null_meta_eval_only)}, 训练 run 异常缺失: {len(null_meta_train)})"
+    )
+
+    print("\n--- 各 task_tag 指标覆盖率 (按 metric 行) ---")
+    for row in tag_coverage:
+        n_m = row["n_metrics"]
+        print(
+            f"  [{row['task_tag']}] runs={row['n_runs']}, metrics={n_m} | "
+            f"psnr={_pct(row['n_psnr'], n_m)} ({row['n_psnr']}/{n_m}), "
+            f"ssim={_pct(row['n_ssim'], n_m)} ({row['n_ssim']}/{n_m}), "
+            f"rse={_pct(row['n_rse'], n_m)} ({row['n_rse']}/{n_m}), "
+            f"fwhm={_pct(row['n_fwhm'], n_m)} ({row['n_fwhm']}/{n_m})"
+        )
+
+    print(f"\n--- 近 {len(recent_runs)} 个新 run 完整性摘要 ---")
+    for r in recent_runs:
+        n_m = r["n_metrics"]
+        cfg_preview = r["loss_config"] if len(r["loss_config"]) <= 60 else r["loss_config"][:57] + "..."
+        print(
+            f"  run_id={r['run_id']} | {r['task_tag']} | {r['model_name']} | {r['created_at']} | "
+            f"metrics={n_m} (psnr={r['n_psnr']}, ssim={r['n_ssim']}, rse={r['n_rse']}, fwhm={r['n_fwhm']}) | "
+            f"loss_config='{cfg_preview}'"
+        )
+
+    return {
+        "db_path": str(resolved),
+        "total_runs": total_runs,
+        "runs_without_metrics": runs_without_metrics,
+        "tag_coverage": tag_coverage,
+        "recent_runs": recent_runs,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Task3/Task4 SIM 实验数据库管理工具")
+    parser.add_argument("--audit", action="store_true", help="以只读模式 (mode=ro) 审计数据库完整性")
+    parser.add_argument("--db", type=Path, default=SIM_DB_PATH, help="数据库文件路径")
+    args = parser.parse_args()
+
+    if args.audit:
+        audit_sim_db(args.db)
+    else:
+        init_sim_db(args.db)
+        print(f"SIM 实验数据库已就绪: {args.db}")
+        with get_sim_connection(args.db) as conn:
+            rows = conn.execute(
+                """
+                SELECT r.run_id,
+                       COALESCE(r.task_tag, 'Task3') AS task_tag,
+                       r.model_name,
+                       r.epochs,
+                       COALESCE(m.eval_split, 'val') AS eval_split,
+                       COUNT(m.metric_id) AS n_samples,
+                       ROUND(AVG(m.widefield_psnr), 2) AS avg_wf_psnr,
+                       ROUND(AVG(m.model_psnr), 2) AS avg_dl_psnr,
+                       ROUND(AVG(m.model_ssim), 4) AS avg_dl_ssim,
+                       ROUND(AVG(m.model_fwhm_px), 2) AS avg_fwhm_px,
+                       ROUND(AVG(m.squirrel_rse), 4) AS avg_rse,
+                       ROUND(AVG(m.fg_aleau), 4) AS avg_fg_aleau,
+                       ROUND(AVG(m.fg_episu), 5) AS avg_fg_episu,
+                       ROUND(AVG(m.calib_mae), 4) AS avg_calib_mae
+                FROM sim_runs r
+                LEFT JOIN sim_metrics m ON r.run_id = m.run_id
+                GROUP BY r.run_id, COALESCE(m.eval_split, 'val')
+                ORDER BY r.run_id ASC
+                """
+            ).fetchall()
+            for r in rows:
+                print(" ", dict(r))

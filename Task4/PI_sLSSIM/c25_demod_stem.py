@@ -221,3 +221,130 @@ def compute_eq_blind_demod_gated_9ch(
         refine_carrier=refine_carrier,
         known_carriers_cyc_hr=known_carriers_cyc_hr,
     )
+
+
+def _estimate_blind_snr_p99(raw_9_lr: np.ndarray) -> tuple[float, float]:
+    """Blindly estimate high-frequency noise std (2D Immerkaer MAD) and p99 SNR."""
+    f = raw_9_lr.astype(np.float64)
+    ped = float(np.percentile(f, 1.0))
+    f_sub = np.maximum(f - ped, 0.0)
+    kernel = np.array(
+        [[1.0, -2.0, 1.0], [-2.0, 4.0, -2.0], [1.0, -2.0, 1.0]], dtype=np.float64
+    ) / 6.0
+    sigmas = []
+    for i in range(f.shape[0]):
+        resp = ndi.convolve(f[i], kernel, mode="reflect")
+        mad = float(np.median(np.abs(resp - np.median(resp))))
+        sigmas.append(mad / 0.67448975)
+    sigma_noise = float(np.median(sigmas))
+    sig_p99 = float(np.percentile(f_sub, 99.0))
+    snr_p99 = sig_p99 / max(sigma_noise, 1e-8)
+    return sigma_noise, snr_p99
+
+
+def compute_adapt_blind_demod_9ch(
+    raw_9_lr: np.ndarray,
+    cutoff_hr: float = 0.21,
+    snr_pivot: float = 15.0,
+    refine_carrier: bool = True,
+    known_carriers_cyc_hr: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[dict]]:
+    """C30 Parameter-Free Noise-Adaptive Blind-Demodulated 9-ch Physics Stem (AdaptStem).
+
+    Strictly blind (zero GT, zero external tuning, zero learned parameters):
+      1. Blindly estimates input SNR_p99 via 2D Immerkaer Laplacian MAD and computes
+         a smooth shrinkage factor alpha = SNR^2 / (SNR^2 + snr_pivot^2) in (0, 1).
+      2. Noise-aware soft direction equalization:
+         s_d^adapt = 1 + alpha * (clip(global_mean / mean_d, 0.5, 2.0) - 1),
+         avoiding noise amplification at very low SNR while preserving BioSR-4 balance.
+      3. Global min-max photometric anchoring (consistent with original FullStem) to
+         eliminate p99.95 brightness scale drift on sparse external structures and low-SNR spikes.
+      4. Parameter-free Wiener-type soft coherence weighting based on the theoretical
+         Rayleigh noise floor c_noise = sqrt(pi / (4 * N_overlap)) of the OTF overlap zone:
+         g_d^soft = c_d^2 / (c_d^2 + (2 * c_noise)^2), eliminating hard gate_low=0.05 cutoff.
+    """
+    assert raw_9_lr.ndim == 3 and raw_9_lr.shape[0] == 9
+    _, h_lr, w_lr = raw_9_lr.shape
+    h2, w2 = h_lr * 2, w_lr * 2
+
+    _, snr_p99 = _estimate_blind_snr_p99(raw_9_lr)
+    alpha = float((snr_p99 ** 2) / (snr_p99 ** 2 + snr_pivot ** 2))
+
+    raw_3x3 = raw_9_lr.astype(np.float64).reshape(3, 3, h_lr, w_lr)
+    eq_3x3 = np.empty_like(raw_3x3)
+    means = np.empty(3, dtype=np.float64)
+    for d in range(3):
+        ped = float(np.percentile(raw_3x3[d], 1.0))
+        sub = np.maximum(raw_3x3[d] - ped, 0.0)
+        eq_3x3[d] = sub
+        means[d] = float(sub.mean())
+
+    global_mean = float(means.mean())
+    for d in range(3):
+        raw_scale = float(np.clip(global_mean / (means[d] + 1e-8), 0.5, 2.0))
+        scale_d = 1.0 + alpha * (raw_scale - 1.0)
+        eq_3x3[d] *= scale_d
+
+    # Min-max global photometric anchoring (matches FullStem, avoids p99.95 drift)
+    eq_flat = eq_3x3.reshape(9, h_lr, w_lr)
+    lo, hi = float(eq_flat.min()), float(eq_flat.max())
+    raw_norm = ((eq_flat - lo) / (hi - lo + 1e-8)).astype(np.float64)
+
+    norm_3x3 = raw_norm.reshape(3, 3, h_lr, w_lr)
+    dc_lr = norm_3x3.mean(axis=1)
+    ph_vec = np.exp(-2j * np.pi * np.arange(3) / 3.0)[None, :, None, None]
+    ac_lr = (norm_3x3 * ph_vec).mean(axis=1) * 2.0
+
+    dc_hr_bicubic = align_raw_stack_to_size(dc_lr.astype(np.float32), h2, w2)
+
+    otf_hr = build_circular_otf(h2, w2, cutoff_ratio=cutoff_hr).astype(np.float64)
+    otf_sp = np.fft.ifft2(otf_hr)
+    yy, xx = np.indices((h2, w2), dtype=np.float64)
+    fy = np.fft.fftfreq(h2)
+    fx = np.fft.fftfreq(w2)
+    rad = np.hypot(fy[:, None], fx[None, :])
+    carriers_init = DEFAULT_CARRIERS_CYC_PER_HR if known_carriers_cyc_hr is None else known_carriers_cyc_hr
+
+    shifted_hf = np.empty((3, h2, w2), dtype=np.float32)
+    env_mod = np.empty((3, h2, w2), dtype=np.float32)
+    meta = []
+
+    for d in range(3):
+        k_cyc_hr, phi0, coh = _blind_estimate_direction(
+            dc_lr[d],
+            ac_lr[d],
+            carriers_init[d],
+            otf_hr,
+            refine_carrier=(refine_carrier and known_carriers_cyc_hr is None),
+        )
+        # Theoretical Rayleigh noise floor of overlap coherence: c_noise = sqrt(pi / (4 * N_ov))
+        ramp_ov = np.exp(-2j * np.pi * (k_cyc_hr[0] * yy + k_cyc_hr[1] * xx))
+        otf_shift = np.abs(np.fft.fft2(otf_sp * ramp_ov))
+        n_ov = int(np.sum((otf_hr > 0.08) & (otf_shift > 0.08) & (rad >= 0.035)))
+        c_noise = float(np.sqrt(np.pi / max(4.0 * n_ov, 1.0)))
+        c_half = 2.0 * c_noise
+        gate = float((coh ** 2) / (coh ** 2 + c_half ** 2 + 1e-12))
+
+        c_plus_sp = (
+            fourier_upsample_2x(ac_lr[d].real.astype(np.float32))
+            + 1j * fourier_upsample_2x(ac_lr[d].imag.astype(np.float32))
+        ) * 0.5
+
+        ramp_minus = np.exp(-2j * np.pi * (k_cyc_hr[0] * yy + k_cyc_hr[1] * xx) - 1j * phi0)
+        hf_real = 2.0 * (c_plus_sp * ramp_minus).real
+        env_real = 2.0 * np.abs(c_plus_sp)
+
+        shifted_hf[d] = np.clip(gate * hf_real, -1.0, 1.0).astype(np.float32)
+        env_mod[d] = np.clip(gate * env_real, 0.0, 1.0).astype(np.float32)
+        meta.append({
+            "k_cyc_hr": [round(float(k_cyc_hr[0]), 5), round(float(k_cyc_hr[1]), 5)],
+            "phi0_deg": round(float(np.degrees(phi0)), 2),
+            "coherence": round(coh, 4),
+            "c_noise": round(c_noise, 5),
+            "gate": round(gate, 4),
+            "snr_p99": round(snr_p99, 2),
+            "alpha": round(alpha, 4),
+        })
+
+    feat_9ch = np.concatenate([dc_hr_bicubic, shifted_hf, env_mod], axis=0).astype(np.float32)
+    return feat_9ch, meta
