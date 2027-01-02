@@ -49,3 +49,9 @@ Qiao, Chang 与 Xu, Wencong，[2D Data of BioTISR dataset](https://doi.org/10.52
 ### C38 frozen transfer
 
 [BioTISR 2D](https://zenodo.org/records/13843670), CCPs and Lysosomes, Cell 001 to 045 in steps of four, t1 level 02, crops 5 LR / 10 HR per side. Run Task4/prepare_c38_external.py to populate external_c38/{raw,gt}. Evaluation only.
+
+## C53 异仪器评估
+
+[Saurabh 等，Zenodo 10037823](https://doi.org/10.5281/zenodo.10037823)。仅获取 2023_08_07_folder=011_mitos_live_hela.zip。依次运行 Task4/prepare_bsim.py 和 Task4/PI_sLSSIM/bsim_c53_data.py。文件位于 external_c53，ZIP 按 Zenodo MD5 复核，TIFF 仅作本机 MATLAB 输入，由 imgs_raw 与相机 ROI 逐像素核对。按方向再按相位排列。不同时间、曝光和重建均不得当作独立视野，Wiener 与 FISTA 仅为代理参考。禁止训练、调参或选权。
+
+附加检查使用 [Georgia Tubulin](https://github.com/fairSIM/test-datasets/blob/master/TIRF-SIM-Georgia.md) 单个 TIFF，经 Task4/PI_sLSSIM/check_c53_georgia.py 检查帧分组，未纳入评分。

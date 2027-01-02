@@ -48,6 +48,7 @@ HANDOVER.md
 log/
 exam/
 report/
+/Manuscript/
 *_PROMPT.md
 c25_2_results/
 Task4/AGENT_HANDOFF.md
@@ -138,3 +139,4 @@ BioTISR_Microtubules.zip
 /Task5/external/
 /Task5/vendor/
 /datasets/Task4/external_c38/
+/datasets/Task4/external_c53/

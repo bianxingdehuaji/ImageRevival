@@ -1,5 +1,7 @@
 # ImageRevival
 
+本地论文工作区位于 `Manuscript/`，从其中的 `README.md` 开始。论文材料默认不随仓库分发。
+
 **Image restoration and structured illumination microscopy (SIM) reconstruction in PyTorch.**
 
 [快速开始](#快速开始) · [复查实验](#复查实验) · [数据与模型](#数据与模型) · [项目结构](#项目结构) · [MIT License](LICENSE)
@@ -72,6 +74,7 @@ db.close()
 |---|---|
 | BioSR | 阅读 [Task3 数据说明](datasets/Task3/README.md) 和 [Task4 划分](datasets/Task4/README.md)。[四结构脚本](Task4/prepare_c27_biosr4.py)使用已有原始数据构建 582 对训练样本、34 个验证视野。NTFS 硬链接要求源和目标位于同一卷。 |
 | BioTISR | [原始数据集](https://doi.org/10.5281/zenodo.13843670) · [微管准备](Task4/prepare_biotisr.py) · [CCPs 和溶酶体准备](Task4/prepare_c38_external.py)。外部数据只用于评估。 |
+| B-SIM | [HeLa 线粒体存档](https://doi.org/10.5281/zenodo.10037823) · [获取与校验](Task4/prepare_bsim.py) · [九帧核对](Task4/PI_sLSSIM/bsim_c53_data.py)。仅用于仪器迁移诊断，同源重建仅作代理参考。 |
 | 模型与输出 | 权重按 [model 说明](model/README.md) 放置。对比图和本地统计写入 `output/`。请保留数据库中相对路径及对应权重版本。 |
 | 外部方法 | [Task5](Task5/README.md) 列出固定提交、可选 MATLAB 依赖和适配限制。第三方方法结果依赖具体移植版本。 |
 
